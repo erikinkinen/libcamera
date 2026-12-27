@@ -197,6 +197,13 @@ int IPASoftIsp::init(const IPASettings &settings,
 	if (data->contains("options")) {
 		const ValueNode *options = &(*data)["options"];
 
+		pipelineConfig->previewSize = {
+			(*options)["preview_width"].get<uint32_t>(0),
+			(*options)["preview_height"].get<uint32_t>(0)
+		};
+		pipelineConfig->preferMatchingAspect =
+			(*options)["prefer_matching_aspect"].get<bool>(false);
+
 		const ValueNode &focus = (*options)["focus"];
 		pipelineConfig->focusLens = focus["lens"].get<std::string>("");
 		pipelineConfig->focusStep = focus["step"].get<uint16_t>(0);

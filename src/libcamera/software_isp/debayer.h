@@ -53,6 +53,7 @@ public:
 	virtual int start() { return 0; }
 	virtual void stop() {}
 
+	virtual bool supportsScaling() const { return false; }
 	virtual SizeRange sizes(PixelFormat inputFormat, const Size &inputSize) = 0;
 
 	virtual const SharedFD &getStatsFD() = 0;

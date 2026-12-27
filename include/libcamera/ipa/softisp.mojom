@@ -9,6 +9,8 @@ module ipa.softisp;
 import "include/libcamera/ipa/core.mojom";
 
 struct PipelineConfig {
+	libcamera.Size previewSize;
+	bool preferMatchingAspect;
 	string focusLens;
 	uint16 focusStep;
 	uint16 focusMax;

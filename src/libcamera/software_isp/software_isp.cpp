@@ -182,6 +182,10 @@ SoftwareIsp::SoftwareIsp(PipelineHandler *pipe, const CameraSensor *sensor,
 		return;
 	}
 
+	/* The CPU debayer crops to the output size without scaling. */
+	if (!debayer_->supportsScaling())
+		pipelineConfig_.preferMatchingAspect = false;
+
 	ipa_->paramsComputed.connect(this, &SoftwareIsp::saveIspParams);
 	ipa_->metadataReady.connect(this,
 				    [this](uint32_t frame, const ControlList &metadata) {

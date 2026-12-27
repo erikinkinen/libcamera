@@ -4,6 +4,10 @@ pipeline_tests = [
     {'name': 'duplicate_camera_id', 'sources': ['duplicate_camera_id.cpp']},
 ]
 
+if pipelines.contains('simple')
+    pipeline_tests += [{'name': 'simple-streams', 'sources': ['simple-streams.cpp']}]
+endif
+
 foreach test : pipeline_tests
     exe = executable(test['name'], test['sources'],
                      dependencies : libcamera_private,

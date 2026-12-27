@@ -51,6 +51,7 @@
 #include "libcamera/internal/v4l2_videodevice.h"
 
 #include "auto_focus.h"
+#include "stream_preferences.h"
 
 namespace libcamera {
 
@@ -1251,6 +1252,9 @@ CameraConfiguration::Status SimpleCameraConfiguration::validate()
 	 * formats this causes OOB array accesses in the software ISP, due to
 	 * some of the unused high bits being 1 in these corrupt frames.
 	 */
+	/* Prefer a matching ratio only on a scaling ISP without a raw stream. */
+	const bool matchAspect = !rawCount && data_->swIsp_ &&
+		data_->swIsp_->pipelineConfig().preferMatchingAspect;
 	const SimpleCameraData::Configuration *maxPipeConfig = nullptr;
 	pipeConfig_ = nullptr;
 
@@ -1274,8 +1278,10 @@ CameraConfiguration::Status SimpleCameraConfiguration::validate()
 		    maxOutputSize.height >= maxProcessedStreamSize.height &&
 		    captureSize.width >= maxRawStreamSize.width &&
 		    captureSize.height >= maxRawStreamSize.height) {
-			if (!pipeConfig_ || captureSize < pipeConfig_->captureSize ||
-			    (captureSize <= pipeConfig_->captureSize && !curCfgPacked && newCfgPacked))
+			if (!pipeConfig_ ||
+			    simplePreferCapture(captureSize, pipeConfig_->captureSize,
+						maxProcessedStreamSize, matchAspect,
+						!curCfgPacked && newCfgPacked))
 				pipeConfig_ = pipeConfig;
 		}
 
@@ -1539,7 +1545,8 @@ SimplePipelineHandler::generateConfiguration(Camera *camera, std::span<const Str
 		const auto &formats = (role == StreamRole::Raw ? rawFormats : processedFormats);
 		StreamConfiguration cfg{ StreamFormats{ formats } };
 		cfg.pixelFormat = formats.begin()->first;
-		cfg.size = formats.begin()->second[0].max;
+		const Size preview = data->swIsp_ ? data->swIsp_->pipelineConfig().previewSize : Size{};
+		cfg.size = simpleDefaultSize(role, formats.begin()->second[0], preview);
 
 		config->addConfiguration(cfg);
 	}

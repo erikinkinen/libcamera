@@ -62,6 +62,7 @@ public:
 
 	const SharedFD &getStatsFD() override { return stats_->getStatsFD(); }
 
+	bool supportsScaling() const override { return !quadBayer_; }
 	SizeRange sizes(PixelFormat inputFormat, const Size &inputSize) override;
 
 private:
