@@ -203,6 +203,7 @@ struct SimpleFrameInfo {
 	Request *request;
 	bool metadataRequired;
 	bool metadataProcessed;
+	std::optional<ControlList> sensorControls;
 };
 
 class SimpleFrames
@@ -974,7 +975,19 @@ void SimpleCameraData::imageBufferReady(FrameBuffer *buffer)
 
 		if (converter_)
 			converter_->queueBuffers(buffer, conversionQueue_.front().outputs);
-		else
+		else {
+			/*
+			 * Internal capture buffers free-wheel between requests.
+			 * Snapshot the controls using the capture sequence before
+			 * asynchronous statistics processing can outlive the
+			 * delayed controls history.
+			 */
+			if (frameStartEmitter_) {
+				SimpleFrameInfo *info = frameInfo_.find(request->sequence());
+				if (info)
+					info->sensorControls = delayedCtrls_->get(buffer->metadata().sequence);
+			}
+
 			/*
 			 * request->sequence() cannot be retrieved from `buffer' inside
 			 * queueBuffers because unique_ptr's make buffer->request() invalid
@@ -982,6 +995,7 @@ void SimpleCameraData::imageBufferReady(FrameBuffer *buffer)
 			 */
 			swIsp_->queueBuffers(request->sequence(), buffer,
 					     conversionQueue_.front().outputs);
+		}
 
 		conversionQueue_.pop();
 		return;
@@ -1045,8 +1059,13 @@ void SimpleCameraData::conversionOutputDone(FrameBuffer *buffer)
 
 void SimpleCameraData::ispStatsReady(uint32_t frame, uint32_t bufferId)
 {
+	SimpleFrameInfo *info = frameInfo_.find(frame);
+	if (!info)
+		return;
+
 	swIsp_->processStats(frame, bufferId,
-			     delayedCtrls_->get(frame));
+			     info->sensorControls ? *info->sensorControls
+						  : delayedCtrls_->get(frame));
 }
 
 void SimpleCameraData::metadataReady(uint32_t frame, const ControlList &metadata)
