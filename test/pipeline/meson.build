@@ -12,3 +12,10 @@ foreach test : pipeline_tests
 
     test(test['name'], exe, suite : 'pipeline', is_parallel : true)
 endforeach
+
+if pipelines.contains('simple')
+    af = executable('contrast-af', 'contrast-af.cpp',
+                    '../../src/libcamera/pipeline/simple/contrast_af.cpp',
+                    include_directories : '../../src/libcamera/pipeline/simple')
+    test('contrast-af', af, suite : 'pipeline')
+endif
