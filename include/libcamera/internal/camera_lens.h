@@ -27,6 +27,7 @@ public:
 	~CameraLens();
 
 	int init();
+	int32_t focusPosition() const;
 	int setFocusPosition(int32_t position);
 
 	const std::string &model() const { return model_; }

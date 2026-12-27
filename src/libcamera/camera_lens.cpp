@@ -77,6 +77,18 @@ int CameraLens::init()
 }
 
 /**
+ * \brief Read the requested lens position in driver units
+ * \return The current control value or a negative error code
+ */
+int32_t CameraLens::focusPosition() const
+{
+	auto controls = subdev_->getControls({ { V4L2_CID_FOCUS_ABSOLUTE } });
+	if (controls.empty())
+		return -EIO;
+	return controls.get(V4L2_CID_FOCUS_ABSOLUTE).get<int32_t>();
+}
+
+/**
  * \brief This function sets the focal point of the lens to a specific position.
  * \param[in] position The focal point of the lens
  *
