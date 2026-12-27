@@ -8,6 +8,12 @@ module ipa.softisp;
 
 import "include/libcamera/ipa/core.mojom";
 
+struct PipelineConfig {
+	string focusLens;
+	uint16 focusStep;
+	uint16 focusMax;
+};
+
 struct IPAConfigInfo {
 	libcamera.IPACameraSensorInfo sensorInfo;
 	libcamera.ControlInfoMap sensorControls;
@@ -22,7 +28,8 @@ interface IPASoftIspInterface {
 		=> (int32 ret,
 		    libcamera.ControlInfoMap ipaControls,
 		    bool ccmEnabled, bool lscEnabled,
-		    libcamera.SizeRange sizeLimits);
+		    libcamera.SizeRange sizeLimits,
+		    PipelineConfig pipelineConfig);
 	start() => (int32 ret);
 	stop();
 	configure(IPAConfigInfo configInfo)

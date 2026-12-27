@@ -28,6 +28,7 @@
 #include <libcamera/camera.h>
 #include <libcamera/color_space.h>
 #include <libcamera/control_ids.h>
+#include <libcamera/formats.h>
 #include <libcamera/geometry.h>
 #include <libcamera/pixel_format.h>
 #include <libcamera/property_ids.h>
@@ -48,6 +49,8 @@
 #include "libcamera/internal/software_isp/software_isp.h"
 #include "libcamera/internal/v4l2_subdevice.h"
 #include "libcamera/internal/v4l2_videodevice.h"
+
+#include "auto_focus.h"
 
 namespace libcamera {
 
@@ -364,6 +367,7 @@ public:
 	SimpleFrames frameInfo_;
 
 	Rectangle scalerCrop_;
+	SimpleAutoFocus focus_;
 
 private:
 	void tryPipeline(unsigned int code, const Size &size);
@@ -667,6 +671,11 @@ int SimpleCameraData::init()
 			formats_[fmt].push_back(&config);
 	}
 
+	/* Advertise focus before a client chooses a processed stream. */
+	if (swIsp_ && formats_.count(formats::SGRBG8) &&
+	    !swIsp_->formats(formats::SGRBG8).empty())
+		focus_.init(sensor_->focusLens(), swIsp_->pipelineConfig(), controlInfo_);
+
 	properties_ = sensor_->properties();
 
 	/* Find the first subdev that can generate a frame start signal, if any. */
@@ -959,6 +968,8 @@ void SimpleCameraData::imageBufferReady(FrameBuffer *buffer)
 				video_->queueBuffer(buffer);
 			return;
 		}
+
+		focus_.process(buffer, conversionQueue_.front().request);
 
 		if (converter_)
 			converter_->queueBuffers(buffer, conversionQueue_.front().outputs);
@@ -1640,8 +1651,10 @@ int SimplePipelineHandler::configure(Camera *camera, CameraConfiguration *c)
 			data->rawStream_ = &data->streams_[i];
 	}
 
-	if (outputCfgs.empty())
+	if (outputCfgs.empty()) {
+		data->focus_.configure(nullptr, data->controlInfo_);
 		return 0;
+	}
 
 	StreamConfiguration inputCfg;
 	inputCfg.pixelFormat = videoFormat.toPixelFormat();
@@ -1655,7 +1668,11 @@ int SimplePipelineHandler::configure(Camera *camera, CameraConfiguration *c)
 		ipa::softisp::IPAConfigInfo configInfo;
 		configInfo.sensorInfo = sensorInfo;
 		configInfo.sensorControls = data->sensor_->controls();
-		return data->swIsp_->configure(inputCfg, outputCfgs, configInfo, &data->controlInfo_);
+		ret = data->swIsp_->configure(inputCfg, outputCfgs, configInfo, &data->controlInfo_);
+		if (!ret)
+			data->focus_.configure(data->rawStream_ ? nullptr : &inputCfg,
+					       data->controlInfo_);
+		return ret;
 	}
 }
 
@@ -1677,7 +1694,7 @@ int SimplePipelineHandler::exportFrameBuffers(Camera *camera, Stream *stream,
 		return data->video_->exportBuffers(count, buffers);
 }
 
-int SimplePipelineHandler::start(Camera *camera, [[maybe_unused]] const ControlList *controls)
+int SimplePipelineHandler::start(Camera *camera, const ControlList *controls)
 {
 	SimpleCameraData *data = cameraData(camera);
 	V4L2VideoDevice *video = data->video_;
@@ -1744,6 +1761,8 @@ int SimplePipelineHandler::start(Camera *camera, [[maybe_unused]] const ControlL
 			return ret;
 		}
 
+		data->focus_.start(controls);
+
 		/* Queue all internal buffers for capture. */
 		if (!data->rawStream_)
 			for (std::unique_ptr<FrameBuffer> &buffer : data->conversionBuffers_)
@@ -1773,6 +1792,7 @@ void SimplePipelineHandler::stopDevice(Camera *camera)
 	}
 
 	video->streamOff();
+	data->focus_.stop();
 	video->releaseBuffers();
 
 	video->bufferReady.disconnect(data, &SimpleCameraData::imageBufferReady);

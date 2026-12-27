@@ -174,7 +174,8 @@ SoftwareIsp::SoftwareIsp(PipelineHandler *pipe, const CameraSensor *sensor,
 			 ipaControls,
 			 &ccmEnabled_,
 			 &lscEnabled_,
-			 &outputSizeLimits_);
+			 &outputSizeLimits_,
+			 &pipelineConfig_);
 	if (ret) {
 		LOG(SoftwareIsp, Error) << "IPA init failed";
 		debayer_.reset();

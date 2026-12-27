@@ -60,7 +60,8 @@ public:
 		 ControlInfoMap *ipaControls,
 		 bool *ccmEnabled,
 		 bool *lscEnabled,
-		 SizeRange *sizeLimits) override;
+		 SizeRange *sizeLimits,
+		 PipelineConfig *pipelineConfig) override;
 	int configure(const IPAConfigInfo &configInfo,
 		      ControlInfoMap *ipaControls) override;
 
@@ -101,7 +102,8 @@ int IPASoftIsp::init(const IPASettings &settings,
 		     ControlInfoMap *ipaControls,
 		     bool *ccmEnabled,
 		     bool *lscEnabled,
-		     SizeRange *sizeLimits)
+		     SizeRange *sizeLimits,
+		     PipelineConfig *pipelineConfig)
 {
 	context_.camHelper = CameraSensorHelperFactoryBase::create(settings.sensorModel);
 	if (!context_.camHelper) {
@@ -188,11 +190,17 @@ int IPASoftIsp::init(const IPASettings &settings,
 	ControlInfoMap::Map ctrlMap = context_.ctrlMap;
 	*ipaControls = ControlInfoMap(std::move(ctrlMap), controls::controls);
 
+	*pipelineConfig = {};
 	sizeLimits->min = Size(0, 0);
 	sizeLimits->max = Size(std::numeric_limits<uint32_t>::max(),
 			       std::numeric_limits<uint32_t>::max());
 	if (data->contains("options")) {
 		const ValueNode *options = &(*data)["options"];
+
+		const ValueNode &focus = (*options)["focus"];
+		pipelineConfig->focusLens = focus["lens"].get<std::string>("");
+		pipelineConfig->focusStep = focus["step"].get<uint16_t>(0);
+		pipelineConfig->focusMax = focus["max"].get<uint16_t>(0);
 
 		if (options->contains("min_output_width"))
 			sizeLimits->min.width = (*options)["min_output_width"].get<uint32_t>(0);
