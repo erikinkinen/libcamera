@@ -131,6 +131,15 @@ static constexpr unsigned int kDefaultLuxLevel = 500;
  */
 
 /**
+ * \var AgcMeanLuminance::Configuration::maxExposureIncrease
+ * \brief Optional upper bound on the exposure multiplier per metered frame
+ *
+ * For pipelines without digital gain, bound the estimate by the sensor range
+ * and by this multiple of the exposure that produced the statistics. This
+ * permits a gradual increase when the first samples are close to black.
+ */
+
+/**
  * \class AgcMeanLuminance::Traits
  * \brief A collection of callbacks
  *
@@ -443,6 +452,15 @@ AgcMeanLuminance::Configuration::parse(const ValueNode &tuningData)
 {
 	AgcMeanLuminance::Configuration config;
 
+	if (tuningData["maxExposureIncrease"]) {
+		auto limit = tuningData["maxExposureIncrease"].get<double>();
+		if (!limit || !std::isfinite(*limit) || *limit <= 1.0) {
+			LOG(AgcMeanLuminance, Error) << "Invalid maxExposureIncrease";
+			return {};
+		}
+		config.maxExposureIncrease = *limit;
+	}
+
 	if (parseRelativeLuminanceTarget(config, tuningData["relativeLuminanceTarget"]))
 		return {};
 
@@ -464,6 +482,7 @@ AgcMeanLuminance::Configuration::parse(const ValueNode &tuningData)
  */
 AgcMeanLuminance::AgcMeanLuminance(Configuration &&config)
 	: filteredExposure_(0s), luxWarningEnabled_(true), frameCount_(0),
+	  maxExposureIncrease_(config.maxExposureIncrease),
 	  relativeLuminanceTarget_(std::move(config.relativeLuminanceTarget)),
 	  constraintModes_(std::move(config.constraintModes)),
 	  exposureModeHelpers_(std::move(config.exposureModeHelpers))
@@ -546,6 +565,7 @@ void AgcMeanLuminance::setLimits(utils::Duration minExposureTime,
 		helper.setLimits(minExposureTime, maxExposureTime, minGain, maxGain);
 
 	additionalConstraints_ = std::move(constraints);
+	maxSensorExposure_ = maxExposureTime * maxGain;
 }
 
 /**
@@ -789,6 +809,18 @@ AgcMeanLuminance::calculateNewEv(const Params &params)
 	 */
 
 	utils::Duration newExposureValue = params.effectiveExposureValue * gain;
+
+	/*
+	 * Near black, histogram quantization can make the estimated gain
+	 * arbitrarily large. Limit the target before filtering, so the filter
+	 * cannot accumulate exposure the sensor cannot deliver. Always use
+	 * the measured frame's exposure as the reference: consecutive samples
+	 * can precede application of an earlier request.
+	 */
+	if (maxExposureIncrease_) {
+		const utils::Duration limit = params.effectiveExposureValue * maxExposureIncrease_.value();
+		newExposureValue = std::min({ newExposureValue, maxSensorExposure_, limit });
+	}
 
 	/*
 	 * We filter the exposure value to make sure changes are not too jarring

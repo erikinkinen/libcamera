@@ -46,6 +46,7 @@ public:
 		Pwl relativeLuminanceTarget;
 		std::map<int32_t, std::vector<AgcConstraint>> constraintModes;
 		std::map<int32_t, ExposureModeHelper> exposureModeHelpers;
+		std::optional<double> maxExposureIncrease;
 
 		[[nodiscard]]
 		static std::optional<Configuration> parse(const ValueNode &tuningData);
@@ -94,6 +95,8 @@ private:
 	utils::Duration filteredExposure_;
 	mutable bool luxWarningEnabled_;
 	uint64_t frameCount_;
+	std::optional<double> maxExposureIncrease_;
+	utils::Duration maxSensorExposure_;
 
 	std::vector<AgcConstraint> additionalConstraints_;
 

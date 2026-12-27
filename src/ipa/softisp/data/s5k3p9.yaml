@@ -7,6 +7,14 @@ algorithms:
   - Awb:
   - Adjust:
   - Agc:
+      # Start from 256 lines (~2.3 ms). Meter again before adding gain.
+      maxExposureIncrease: 8.0
+      # Keep the 30 fps frame period through moderate indoor gain.
+      # Retain the full integration time and gain range in low light.
+      AeExposureMode:
+        Normal:
+          exposureTime: [ 33000, 66608 ]
+          gain: [ 4.0, 16.0 ]
 options:
   max_output_width: 1280
   max_output_height: 960

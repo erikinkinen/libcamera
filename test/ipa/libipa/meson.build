@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: CC0-1.0
 
 libipa_test = [
+    {'name': 'agc-startup', 'sources': ['agc-startup.cpp'],
+     'args': files('../../../src/ipa/softisp/data/s5k3p9.yaml')},
     {'name': 'fixedpoint', 'sources': ['fixedpoint.cpp']},
     {'name': 'histogram', 'sources': ['histogram.cpp']},
     {'name': 'interpolator', 'sources': ['interpolator.cpp']},
@@ -17,5 +19,6 @@ foreach test : libipa_test
                                             '../../../src/ipa/libipa/'])
 
     test(test['name'], exe, suite : 'ipa',
+         args : test.get('args', []),
          should_fail : test.get('should_fail', false))
 endforeach
