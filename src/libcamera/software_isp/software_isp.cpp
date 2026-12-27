@@ -260,6 +260,9 @@ SizeRange SoftwareIsp::sizes(PixelFormat inputFormat, const Size &inputSize)
 	ASSERT(debayer_);
 
 	SizeRange sizes = debayer_->sizes(inputFormat, inputSize);
+	if (!sizes.hStep || !sizes.vStep)
+		return sizes;
+
 	sizes.min = sizes.min.expandTo(outputSizeLimits_.min).alignUpTo(sizes.hStep, sizes.vStep);
 	sizes.max = sizes.max.boundTo(outputSizeLimits_.max).alignDownTo(sizes.hStep, sizes.vStep);
 	return sizes;
