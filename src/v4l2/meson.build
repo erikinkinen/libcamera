@@ -36,6 +36,7 @@ v4l2_compat_sources = files([
 ])
 
 v4l2_compat_cpp_args = [
+    '-D_LARGEFILE64_SOURCE',
     '-fvisibility=hidden',
 ]
 
