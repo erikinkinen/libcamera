@@ -11,6 +11,9 @@
 
 #include "libcamera/internal/software_isp/swstats_cpu.h"
 
+#include <algorithm>
+#include <random>
+
 #include <libcamera/base/log.h>
 
 #include <libcamera/stream.h>
@@ -189,20 +192,22 @@ static constexpr unsigned int kBlueYMul = 29; /* 0.114 * 256 */
 	uint64_t sumB = 0;                \
 	uint64_t nSamples = 0;
 
-#define SWSTATS_ACCUMULATE_LINE_STATS(div)      \
+#define SWSTATS_ACCUMULATE_WEIGHTED_STATS(div, weight) \
 	if (r < kSaturationThreshold * (div) && \
 	    g < kSaturationThreshold * (div) && \
 	    b < kSaturationThreshold * (div)) { \
-		sumR += r;                      \
-		sumG += g;                      \
-		sumB += b;                      \
-		nSamples++;                     \
+		sumR += r * (weight);           \
+		sumG += g * (weight);           \
+		sumB += b * (weight);           \
+		nSamples += (weight);           \
 	}                                       \
                                                 \
 	yVal = r * kRedYMul;                    \
 	yVal += g * kGreenYMul;                 \
 	yVal += b * kBlueYMul;                  \
-	stats.yHistogram[yVal * SwIspStats::kYHistogramSize / (256 * 256 * (div))]++;
+	stats.yHistogram[yVal * SwIspStats::kYHistogramSize / (256 * 256 * (div))] += (weight);
+
+#define SWSTATS_ACCUMULATE_LINE_STATS(div) SWSTATS_ACCUMULATE_WEIGHTED_STATS(div, 1)
 
 #define SWSTATS_FINISH_LINE_STATS() \
 	stats.sum_.r() += sumR;     \
@@ -509,10 +514,12 @@ int SwStatsCpu::setupStandardBayerOrder(BayerFormat::Order order)
  * \brief Configure the statistics object for the passed in input format
  * \param[in] inputCfg The input format
  * \param[in] statsBufferCount number of internal stats buffers to use for multi-threading
+ * \param[in] sampleGrid Optional limit on whole-frame RAW8 sample columns and rows
  *
  * \return 0 on success, a negative errno value on failure
  */
-int SwStatsCpu::configure(const StreamConfiguration &inputCfg, unsigned int statsBufferCount)
+int SwStatsCpu::configure(const StreamConfiguration &inputCfg, unsigned int statsBufferCount,
+			  Size sampleGrid)
 {
 	stride_ = inputCfg.stride;
 	stats_.resize(statsBufferCount);
@@ -538,6 +545,10 @@ int SwStatsCpu::configure(const StreamConfiguration &inputCfg, unsigned int stat
 		switch (bayerFormat.bitDepth) {
 		case 8:
 			stats0_ = &SwStatsCpu::statsBGGR8Line0;
+			if (sampleGrid.width && sampleGrid.height) {
+				sampleGrid_ = sampleGrid;
+				processFrame_ = &SwStatsCpu::processBayer8Grid;
+			}
 			sumShift_ = 0;
 			return 0;
 		case 10:
@@ -651,6 +662,55 @@ void SwStatsCpu::processBayerFrame2(MappedFrameBuffer &in)
 		(this->*stats0_)(linePointers, stats_[0]);
 		src += stride_ * 2;
 	}
+}
+
+void SwStatsCpu::processBayer8Grid(MappedFrameBuffer &in)
+{
+	/*
+	 * Group the existing RAW8 samples (one 2x2 Bayer block every four
+	 * pixels in both directions). Sample one block per group, weighted
+	 * by its area in the original sample grid, including partial edges.
+	 * This preserves histogram totals and the scale of the AWB sums.
+	 */
+	const unsigned int columns = (window_.width + 3) / 4;
+	const unsigned int rows = (window_.height + 3) / 4;
+	if (columns <= sampleGrid_.width && rows <= sampleGrid_.height)
+		return processBayerFrame2(in);
+
+	const unsigned int dx = (columns + sampleGrid_.width - 1) / sampleGrid_.width;
+	const unsigned int dy = (rows + sampleGrid_.height - 1) / sampleGrid_.height;
+	const uint8_t *base = in.planes()[0].data() + window_.y * stride_ + window_.x;
+	SwIspStats &stats = stats_[0];
+	SWSTATS_START_LINE_STATS(uint8_t)
+
+	/*
+	 * Stagger the locations within groups to avoid locking to regular
+	 * patterns. Start with the same seed each frame to avoid flicker.
+	 */
+	std::minstd_rand sequence;
+	for (unsigned int j = 0; j < rows; j += dy) {
+		const unsigned int height = std::min(dy, rows - j);
+
+		for (unsigned int i = 0; i < columns; i += dx) {
+			const unsigned int width = std::min(dx, columns - i);
+			const unsigned int x = (i + sequence() % width) * 4;
+			const unsigned int y = (j + sequence() % height) * 4;
+			const unsigned int weight = width * height;
+			const uint8_t *src0 = base + y * stride_;
+			const uint8_t *src1 = src0 + stride_;
+			if (swapLines_)
+				std::swap(src0, src1);
+
+			b = src0[x];
+			g = src0[x + 1];
+			g2 = src1[x];
+			r = src1[x + 1];
+			g = (g + g2) / 2;
+			SWSTATS_ACCUMULATE_WEIGHTED_STATS(1, weight)
+		}
+	}
+
+	SWSTATS_FINISH_LINE_STATS()
 }
 
 void SwStatsCpu::processQuadBayerFrame(MappedFrameBuffer &in)

@@ -52,7 +52,8 @@ public:
 
 	const Size &patternSize() { return patternSize_; }
 
-	int configure(const StreamConfiguration &inputCfg, unsigned int statsBufferCount = 1);
+	int configure(const StreamConfiguration &inputCfg, unsigned int statsBufferCount = 1,
+		      Size sampleGrid = {});
 	void setWindow(const Rectangle &window);
 	void startFrame(uint32_t frame);
 	void finishFrame(uint32_t frame, uint32_t bufferId);
@@ -104,6 +105,7 @@ private:
 	void statsGBRG12PLine0(const uint8_t *src[], SwIspStats &stats);
 
 	void processBayerFrame2(MappedFrameBuffer &in);
+	void processBayer8Grid(MappedFrameBuffer &in);
 	void processQuadBayerFrame(MappedFrameBuffer &in);
 
 	processFrameFn processFrame_;
@@ -116,6 +118,7 @@ private:
 	unsigned int ySkipMask_;
 
 	Rectangle window_;
+	Size sampleGrid_;
 
 	Size patternSize_;
 

@@ -296,7 +296,11 @@ int DebayerEGL::configure(const StreamConfiguration &inputCfg,
 	if (quadBayer_)
 		inputConfig_.patternSize = { 4, 4 };
 
-	if (stats_->configure(inputCfg) != 0)
+	/*
+	 * EGL imports the raw DMA buffer directly. Limit reads from the CPU's
+	 * uncached mapping while still metering the entire visible window.
+	 */
+	if (stats_->configure(inputCfg, 1, { 96, 72 }) != 0)
 		return -EINVAL;
 
 	const Size &stats_pattern_size = stats_->patternSize();
