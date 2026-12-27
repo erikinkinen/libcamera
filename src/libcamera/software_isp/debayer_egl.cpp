@@ -339,22 +339,18 @@ int DebayerEGL::configure(const StreamConfiguration &inputCfg,
 	outputSize_ = outputCfg.size;
 	nativeOutputSize_ = outSizeRange.max;
 
-	if (quadBayer_) {
-		window_ = quadBayerStatsWindow(inputCfg.size, outputCfg.size);
-	} else {
-		window_.x = ((inputCfg.size.width - outputCfg.size.width) / 2) &
-			    ~(inputConfig_.patternSize.width - 1);
-		window_.y = ((inputCfg.size.height - outputCfg.size.height) / 2) &
-			    ~(inputConfig_.patternSize.height - 1);
-		window_.width = outputCfg.size.width;
-		window_.height = outputCfg.size.height;
-	}
-
 	/*
-	 * Don't pass x,y from window_ since process() already adjusts for it.
-	 * But crop the window to 2/3 of its width and height for speedup.
+	 * Statistics read the original mapped buffer. For ordinary Bayer the
+	 * projection anchors the image at (0, 0) and scales by the larger
+	 * output/native dimension ratio. Invert that scale before metering.
+	 * Quad Bayer selects a centred region with texture coordinates.
 	 */
-	stats_->setWindow(quadBayer_ ? window_ : Rectangle(window_.size()));
+	if (quadBayer_)
+		window_ = quadBayerStatsWindow(inputCfg.size, outputCfg.size);
+	else
+		window_ = Rectangle(nativeOutputSize_.boundedToAspectRatio(outputSize_));
+
+	stats_->setWindow(window_);
 
 	inputBufferCount_ = inputCfg.bufferCount;
 	outputBufferCount_ = outputCfg.bufferCount;
