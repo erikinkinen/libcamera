@@ -958,6 +958,17 @@ public:
 };
 REGISTER_CAMERA_SENSOR_HELPER(CameraSensorHelperOv13858, "ov13858")
 
+class CameraSensorHelperOv16885 : public CameraSensorHelper
+{
+public:
+	CameraSensorHelperOv16885()
+	{
+		gain_ = AnalogueGainLinear{ 1, 0, 0, 128 };
+		exposureMargin_ = 12;
+	}
+};
+REGISTER_CAMERA_SENSOR_HELPER(CameraSensorHelperOv16885, "ov16885")
+
 class CameraSensorHelperVd55g1 : public CameraSensorHelper
 {
 public:
