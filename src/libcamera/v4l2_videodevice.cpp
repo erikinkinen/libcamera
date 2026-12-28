@@ -1826,6 +1826,8 @@ void V4L2VideoDevice::bufferAvailable()
  *
  * This function dequeues the next available buffer from the device. If no
  * buffer is available to be dequeued it will return nullptr immediately.
+ * The caller takes responsibility for the buffer, which will not be
+ * signalled through bufferReady. Call only from the device's event thread.
  *
  * \return A pointer to the dequeued buffer on success, or nullptr otherwise
  */
@@ -1846,6 +1848,8 @@ FrameBuffer *V4L2VideoDevice::dequeueBuffer()
 	}
 
 	ret = ioctl(VIDIOC_DQBUF, &buf);
+	if (ret == -EAGAIN)
+		return nullptr;
 	if (ret < 0) {
 		LOG(V4L2, Error)
 			<< "Failed to dequeue buffer: " << strerror(-ret);
@@ -1994,6 +1998,8 @@ int V4L2VideoDevice::streamOn()
 	firstFrame_.reset();
 
 	ret = ioctl(VIDIOC_STREAMON, &bufferType_);
+	if (ret == -EOPNOTSUPP && bufferType_ == V4L2_BUF_TYPE_META_CAPTURE)
+		return ret;
 	if (ret < 0) {
 		LOG(V4L2, Error)
 			<< "Failed to start streaming: " << strerror(-ret);

@@ -219,6 +219,7 @@ public:
 	int releaseBuffers();
 
 	int queueBuffer(FrameBuffer *buffer, const V4L2Request *request = nullptr);
+	FrameBuffer *dequeueBuffer();
 	Signal<FrameBuffer *> bufferReady;
 
 	int streamOn();
@@ -265,7 +266,6 @@ private:
 	UniqueFD exportDmabufFd(unsigned int index, unsigned int plane);
 
 	void bufferAvailable();
-	FrameBuffer *dequeueBuffer();
 
 	void watchdogExpired();
 
