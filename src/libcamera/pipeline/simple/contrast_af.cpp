@@ -7,8 +7,28 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <random>
 
 namespace libcamera {
+
+FocusMetric::Action FocusMetric::select(bool available)
+{
+	if (source_ == Source::Undecided)
+		source_ = available ? Source::Hardware : Source::Software;
+	if (source_ == Source::Software)
+		return Action::Software;
+	if (available) {
+		misses_ = 0;
+		return Action::Hardware;
+	}
+
+	/* Hold position over transient losses, then restart once in software. */
+	if (++misses_ < 3)
+		return Action::Wait;
+
+	source_ = Source::Software;
+	return Action::Restart;
+}
 
 /*
  * Positions are calibrated driver units, not dioptres. Move at most one
@@ -35,32 +55,80 @@ void ContrastAf::resume()
 	pausing_ = false;
 }
 
+/* RAW10 capture can run much slower than the 30 Hz preview. Bound the
+ * initial wait in time while allowing at least one full metering period.
+ * The lens may settle between two slow captures. Drop at least the first
+ * frame after a move and require the next SOF to postdate the move by two
+ * preview periods. With no matching clock, keep the frame-count delays.
+ */
+void ContrastAf::frameStart(uint64_t timestamp)
+{
+	if (paused_ || !timestamp || position_ != target_)
+		return;
+
+	constexpr uint64_t period = 1000000000 / 30;
+	if (startup_ && !invalid_) {
+		if (!firstFrame_)
+			firstFrame_ = timestamp;
+		if (settle_ <= 16 && timestamp >= firstFrame_ + 20 * period)
+			settle_ = 0;
+	} else if (settle_ == 1 && moveTime_ && timestamp >= moveTime_ + 2 * period) {
+		settle_ = 0;
+	}
+	if (!settle_)
+		moveTime_ = 0;
+}
+
 bool ContrastAf::needsSample() const
 {
 	return !paused_ && !settle_ && position_ == target_ &&
 	       phase_ != Phase::Return;
 }
 
-/* Normalise central GRBG8 green gradients for changing exposure. */
+/* Normalise central GRBG green gradients for changing exposure. */
 double ContrastAf::contrast(std::span<const uint8_t> plane, unsigned int width,
-			    unsigned int height, unsigned int stride)
+			    unsigned int height, unsigned int stride, bool raw10)
 {
-	if (width < 32 || height < 32 || stride < width ||
+	const unsigned int bytes = raw10 ? 2 : 1;
+	if (width < 32 || height < 32 || stride / bytes < width ||
 	    plane.size() / stride < height)
 		return -1;
 
+	/* Unpacked V4L2 RAW10 is little-endian. Keep the RAW8 score scale. */
+	auto sample = [raw10](const uint8_t *p) -> int {
+		return raw10 ? ((p[0] | p[1] << 8) >> 2) & 0xff : p[0];
+	};
 	uint64_t energy = 0;
 	uint64_t sum = 0;
 	uint64_t count = 0;
 	const unsigned int x0 = (width / 2 - width / 8) & ~1U;
 	const unsigned int y0 = (height / 2 - height / 8) & ~1U;
-	for (unsigned int y = y0; y < height / 2 + height / 8; y += 2) {
+	const unsigned int x1 = width / 2 + width / 8;
+	const unsigned int y1 = height / 2 + height / 8;
+	/* Keep the RAW10 sample budget bounded even at full resolution.
+	 * Stagger the green sites to avoid bias towards repeating patterns.
+	 * Reset the seed for repeatable measurements at each lens position.
+	 */
+	const unsigned int cols = (x1 - x0 + 1) / 2;
+	const unsigned int rows = (y1 - y0 + 1) / 2;
+	const unsigned int groupX = raw10 ? (cols + 127) / 128 : 1;
+	const unsigned int groupY = raw10 ? (rows + 95) / 96 : 1;
+	std::minstd_rand sequence;
+	for (unsigned int j = 0; j < rows; j += groupY) {
+		unsigned int y = y0 + j * 2;
+		if (groupY > 1)
+			y += 2 * (sequence() % std::min(groupY, rows - j));
 		auto row = plane.subspan(static_cast<size_t>(y) * stride);
-		for (unsigned int x = x0; x < width / 2 + width / 8; x += 2) {
-			int dx = row[x] - row[x + 2];
-			int dy = row[x] - row[x + 2 * static_cast<size_t>(stride)];
+		for (unsigned int i = 0; i < cols; i += groupX) {
+			unsigned int x = x0 + i * 2;
+			if (groupX > 1)
+				x += 2 * (sequence() % std::min(groupX, cols - i));
+			const uint8_t *p = row.data() + x * bytes;
+			int green = sample(p);
+			int dx = green - sample(p + 2 * bytes);
+			int dy = green - sample(p + 2 * static_cast<size_t>(stride));
 			energy += dx * dx + dy * dy;
-			sum += row[x];
+			sum += green;
 			count++;
 		}
 	}

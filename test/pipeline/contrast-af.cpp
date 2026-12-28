@@ -23,6 +23,24 @@
 
 using namespace libcamera;
 
+static void testHardwareFallback()
+{
+	using Action = FocusMetric::Action;
+	FocusMetric software;
+	CHECK(software.select(false) == Action::Software);
+	CHECK(software.select(true) == Action::Software);
+
+	FocusMetric hardware;
+	for (int i = 0; i < 10; ++i) {
+		CHECK(hardware.select(true) == Action::Hardware);
+		CHECK(hardware.select(false) == Action::Wait);
+		CHECK(hardware.select(false) == Action::Wait);
+	}
+	CHECK(hardware.select(false) == Action::Restart);
+	CHECK(hardware.select(true) == Action::Software);
+	CHECK(hardware.select(false) == Action::Software);
+}
+
 /* A generated GRBG8 bar target. Model two frames of lens lag, blur and
  * changing illumination so the monitor sees actual scores, not just peaks.
  */
@@ -138,6 +156,30 @@ static void testContinuous()
 	}
 }
 
+static void testSlowCapture()
+{
+	for (int peak = 287; peak <= 607; peak += 32) {
+		ContrastAf af(287, 607, 287, 16);
+		int active = af.position();
+		int pending = active;
+		for (unsigned int i = 0; i < 80; ++i) {
+			/* 8.3 fps and two frames of delayed lens response. */
+			uint64_t sof = 1000000000ULL + i * 120000000ULL;
+			af.frameStart(sof);
+			if (i <= 6)
+				CHECK(af.needsSample() == (i == 6));
+			double score = 1.0 / (1 + std::abs(active - peak));
+			active = pending;
+			pending = af.advance(af.needsSample() ? score : -1);
+			if (pending != active)
+				af.lensMoved(sof + 50000000);
+			CHECK(std::abs(pending - active) <= 16);
+			if (i >= 70)
+				CHECK(af.focused() && af.position() == peak);
+		}
+	}
+}
+
 static void testSearch()
 {
 	for (int peak = 287; peak <= 607; peak += 32) {
@@ -207,7 +249,20 @@ static void testSearch()
 	for (int y = 0; y < 1080; y += 2)
 		for (int x = 0; x < 1920; x += 2)
 			in[y * 2000 + x] = x & 2 ? 80 : 120;
-	CHECK(ContrastAf::contrast(in, 1920, 1080, 2000) > 0.1);
+	double score = ContrastAf::contrast(in, 1920, 1080, 2000);
+	CHECK(score > 0.1);
+	std::vector<uint8_t> raw10(in.size() * 2);
+	for (size_t i = 0; i < in.size(); ++i) {
+		raw10[2 * i] = (in[i] << 2) | (i & 3);
+		raw10[2 * i + 1] = in[i] >> 6;
+	}
+	/* The RAW10 grid estimates the full scan from fixed, staggered sites. */
+	double sparse = ContrastAf::contrast(raw10, 1920, 1080, 4000, true);
+	CHECK(std::abs(sparse / score - 1) < 0.01);
+	CHECK(ContrastAf::contrast(raw10, 1920, 1080, 4000, true) == sparse);
+	CHECK(ContrastAf::contrast(raw10, 1920, 1080, 2000, true) < 0);
+	raw10.pop_back();
+	CHECK(ContrastAf::contrast(raw10, 1920, 1080, 4000, true) < 0);
 	CHECK(ContrastAf::contrast(in, 1920, 1080, 1200) < 0);
 	CHECK(ContrastAf::contrast(in, 1920, 1080, 0) < 0);
 	in.pop_back();
@@ -216,8 +271,10 @@ static void testSearch()
 
 int main()
 {
+	testHardwareFallback();
 	testTarget();
 	testContinuous();
+	testSlowCapture();
 	testSearch();
 	return 0;
 }
