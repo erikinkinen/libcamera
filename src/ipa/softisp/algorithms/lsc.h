@@ -42,6 +42,8 @@ private:
 	LscAlgorithm<UQ<2, 6>> lscAlgo_;
 
 	std::vector<double> gridPos_;
+	std::vector<unsigned int> thresholds_;
+	unsigned int setIndex_ = 0;
 
 	unsigned int lastAppliedCt_ = 0;
 };

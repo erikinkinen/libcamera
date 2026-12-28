@@ -8,6 +8,9 @@
 
 #include "ccm.h"
 
+#include <cerrno>
+#include <cmath>
+
 #include "libcamera/internal/matrix.h"
 
 namespace libcamera {
@@ -24,6 +27,33 @@ int Ccm::init(IPAContext &context, const ValueNode &tuningData)
 	/* Informs the 'adjust' component that CCM is available to apply Saturation */
 	context.ccmEnabled = true;
 
+	if (tuningData.contains("gainMatrices")) {
+		/*
+		 * Some sensors are characterised by RGB gains at each reference
+		 * light, including lights with similar colour temperatures.
+		 * Gains and matrix coefficients share the green gain's scale.
+		 */
+		for (const ValueNode &entry : tuningData["gainMatrices"].asList()) {
+			auto gains = entry["gains"].get<RGB<double>>();
+			auto ccm = entry["ccm"].get<Matrix<float, 3, 3>>();
+			if (!gains || !ccm)
+				return -EINVAL;
+
+			for (unsigned int i = 0; i < 3; ++i) {
+				if (!std::isfinite((*gains)[i]) || (*gains)[i] <= 0)
+					return -EINVAL;
+				auto row = (*ccm)[i];
+				double sum = row[0] + row[1] + row[2];
+				if (!std::isfinite(sum) || std::abs(sum / gains->g() - 1) > 0.0001)
+					return -EINVAL;
+			}
+			gainMatrices_.push_back({ gains->r() / gains->g(),
+						  gains->b() / gains->g(),
+						  *ccm * (1.0 / gains->g()) });
+		}
+		return gainMatrices_.empty() ? -EINVAL : 0;
+	}
+
 	return ccmAlgo_.init(tuningData, context.ctrlMap);
 }
 
@@ -33,6 +63,8 @@ int Ccm::init(IPAContext &context, const ValueNode &tuningData)
 int Ccm::configure(IPAContext &context,
 		   [[maybe_unused]] const IPAConfigInfo &configInfo)
 {
+	if (!gainMatrices_.empty())
+		return 0;
 	return ccmAlgo_.configure(context.activeState.ccm,
 				  context.activeState.awb.automatic.colourTemperature);
 }
@@ -46,16 +78,39 @@ void Ccm::queueRequest(IPAContext &context,
 		       const ControlList &controls)
 {
 	/* Nothing to do here, the ccm will be calculated in prepare() */
-	if (frameContext.awb.autoEnabled)
+	if (frameContext.awb.autoEnabled || !gainMatrices_.empty())
 		return;
 
 	ccmAlgo_.queueRequest(context.activeState.ccm, frameContext.ccm, controls);
 }
 
+Matrix<float, 3, 3> Ccm::interpolate(const RGB<double> &gains) const
+{
+	/* Inverse-distance weighting in red/green and blue/green gain space.
+	 * Use an exact match directly and avoid extrapolating beyond the
+	 * measured coefficients for highly coloured scenes.
+	 */
+	Matrix<float, 3, 3> result;
+	double total = 0;
+	for (const auto &point : gainMatrices_) {
+		double dr = gains.r() - point.red * gains.g();
+		double db = gains.b() - point.blue * gains.g();
+		double distance2 = dr * dr + db * db;
+		if (distance2 < 1e-12)
+			return point.matrix;
+		double weight = 1.0 / distance2;
+		result = result + point.matrix * weight;
+		total += weight;
+	}
+	return result * (1.0 / total);
+}
+
 void Ccm::prepare(IPAContext &context, const uint32_t frame,
 		  IPAFrameContext &frameContext, [[maybe_unused]] DebayerParams *params)
 {
-	if (frameContext.awb.autoEnabled)
+	if (!gainMatrices_.empty())
+		frameContext.ccm.ccm = interpolate(frameContext.awb.gains);
+	else if (frameContext.awb.autoEnabled)
 		ccmAlgo_.prepare(context.activeState.ccm, frameContext.ccm,
 				 frame, frameContext.awb.colourTemperature);
 

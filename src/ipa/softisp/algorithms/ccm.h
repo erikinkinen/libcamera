@@ -7,6 +7,8 @@
 
 #pragma once
 
+#include <vector>
+
 #include <libcamera/controls.h>
 
 #include "libcamera/internal/value_node.h"
@@ -42,6 +44,14 @@ public:
 		     ControlList &metadata) override;
 
 private:
+	struct GainMatrix {
+		double red;
+		double blue;
+		Matrix<float, 3, 3> matrix;
+	};
+
+	Matrix<float, 3, 3> interpolate(const RGB<double> &gains) const;
+	std::vector<GainMatrix> gainMatrices_;
 	CcmAlgorithm<Q<4, 16>> ccmAlgo_;
 };
 
