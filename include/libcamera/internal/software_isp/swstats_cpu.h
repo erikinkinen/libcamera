@@ -56,7 +56,7 @@ public:
 		      Size sampleGrid = {});
 	void setWindow(const Rectangle &window);
 	void startFrame(uint32_t frame);
-	void finishFrame(uint32_t frame, uint32_t bufferId);
+	void finishFrame(uint32_t frame, uint32_t bufferId, const SwIspStats *stats = nullptr);
 	void processFrame(uint32_t frame, uint32_t bufferId, MappedFrameBuffer &input);
 
 	void processLine0(uint32_t frame, unsigned int y, const uint8_t *src[], unsigned int statsBufferIndex = 0)
@@ -105,7 +105,8 @@ private:
 	void statsGBRG12PLine0(const uint8_t *src[], SwIspStats &stats);
 
 	void processBayerFrame2(MappedFrameBuffer &in);
-	void processBayer8Grid(MappedFrameBuffer &in);
+	template<unsigned int depth>
+	void processBayerGrid(MappedFrameBuffer &in);
 	void processQuadBayerFrame(MappedFrameBuffer &in);
 
 	processFrameFn processFrame_;

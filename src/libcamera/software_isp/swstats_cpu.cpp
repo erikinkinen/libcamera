@@ -252,10 +252,11 @@ void SwStatsCpu::statsBGGR10Line0(const uint8_t *src[], SwIspStats &stats)
 
 	/* x += 4 sample every other 2x2 block */
 	for (unsigned int x = 0; x < window_.width; x += 4) {
-		b = src0[x];
-		g = src0[x + 1];
-		g2 = src1[x];
-		r = src1[x + 1];
+		/* Keep unused bits out of the luminance histogram index. */
+		b = src0[x] & 0x3ff;
+		g = src0[x + 1] & 0x3ff;
+		g2 = src1[x] & 0x3ff;
+		r = src1[x + 1] & 0x3ff;
 
 		g = (g + g2) / 2;
 
@@ -449,14 +450,19 @@ void SwStatsCpu::startFrame(uint32_t frame)
  * \brief Finish statistics calculation for the current frame
  * \param[in] frame The frame number
  * \param[in] bufferId ID of the statistics buffer
+ * \param[in] stats Optional external statistics in the IPA's 8-bit domain
  *
  * This may only be called after a successful setWindow() call.
  */
-void SwStatsCpu::finishFrame(uint32_t frame, uint32_t bufferId)
+void SwStatsCpu::finishFrame(uint32_t frame, uint32_t bufferId, const SwIspStats *stats)
 {
 	bool valid = frame % kStatPerNumFrames == 0;
 
-	if (valid) {
+	if (valid && stats) {
+		/* External measurements already use the IPA's 8-bit domain. */
+		*sharedStats_ = *stats;
+		valid = stats->valid;
+	} else if (valid) {
 		sharedStats_->sum_ = RGB<uint64_t>({ 0, 0, 0 });
 		sharedStats_->numPixels_ = 0;
 		sharedStats_->yHistogram.fill(0);
@@ -514,7 +520,7 @@ int SwStatsCpu::setupStandardBayerOrder(BayerFormat::Order order)
  * \brief Configure the statistics object for the passed in input format
  * \param[in] inputCfg The input format
  * \param[in] statsBufferCount number of internal stats buffers to use for multi-threading
- * \param[in] sampleGrid Optional limit on whole-frame RAW8 sample columns and rows
+ * \param[in] sampleGrid Optional sample grid for unpacked RAW8 or RAW10
  *
  * \return 0 on success, a negative errno value on failure
  */
@@ -547,12 +553,16 @@ int SwStatsCpu::configure(const StreamConfiguration &inputCfg, unsigned int stat
 			stats0_ = &SwStatsCpu::statsBGGR8Line0;
 			if (sampleGrid.width && sampleGrid.height) {
 				sampleGrid_ = sampleGrid;
-				processFrame_ = &SwStatsCpu::processBayer8Grid;
+				processFrame_ = &SwStatsCpu::processBayerGrid<8>;
 			}
 			sumShift_ = 0;
 			return 0;
 		case 10:
 			stats0_ = &SwStatsCpu::statsBGGR10Line0;
+			if (sampleGrid.width && sampleGrid.height) {
+				sampleGrid_ = sampleGrid;
+				processFrame_ = &SwStatsCpu::processBayerGrid<10>;
+			}
 			sumShift_ = 2;
 			return 0;
 		case 12:
@@ -664,10 +674,11 @@ void SwStatsCpu::processBayerFrame2(MappedFrameBuffer &in)
 	}
 }
 
-void SwStatsCpu::processBayer8Grid(MappedFrameBuffer &in)
+template<unsigned int depth>
+void SwStatsCpu::processBayerGrid(MappedFrameBuffer &in)
 {
 	/*
-	 * Group the existing RAW8 samples (one 2x2 Bayer block every four
+	 * Group the existing samples (one 2x2 Bayer block every four
 	 * pixels in both directions). Sample one block per group, weighted
 	 * by its area in the original sample grid, including partial edges.
 	 * This preserves histogram totals and the scale of the AWB sums.
@@ -679,9 +690,16 @@ void SwStatsCpu::processBayer8Grid(MappedFrameBuffer &in)
 
 	const unsigned int dx = (columns + sampleGrid_.width - 1) / sampleGrid_.width;
 	const unsigned int dy = (rows + sampleGrid_.height - 1) / sampleGrid_.height;
-	const uint8_t *base = in.planes()[0].data() + window_.y * stride_ + window_.x;
+	static_assert(depth == 8 || depth == 10);
+	constexpr unsigned int bytes = depth == 8 ? 1 : 2;
+	const uint8_t *base = in.planes()[0].data() + window_.y * stride_ + window_.x * bytes;
+	auto sample = [](const uint8_t *row, unsigned int x) -> uint16_t {
+		if constexpr (depth == 8)
+			return row[x];
+		return row[2 * x] | ((row[2 * x + 1] & 3) << 8);
+	};
 	SwIspStats &stats = stats_[0];
-	SWSTATS_START_LINE_STATS(uint8_t)
+	SWSTATS_START_LINE_STATS(uint16_t)
 
 	/*
 	 * Stagger the locations within groups to avoid locking to regular
@@ -701,12 +719,12 @@ void SwStatsCpu::processBayer8Grid(MappedFrameBuffer &in)
 			if (swapLines_)
 				std::swap(src0, src1);
 
-			b = src0[x];
-			g = src0[x + 1];
-			g2 = src1[x];
-			r = src1[x + 1];
+			b = sample(src0, x);
+			g = sample(src0, x + 1);
+			g2 = sample(src1, x);
+			r = sample(src1, x + 1);
 			g = (g + g2) / 2;
-			SWSTATS_ACCUMULATE_WEIGHTED_STATS(1, weight)
+			SWSTATS_ACCUMULATE_WEIGHTED_STATS(1 << (depth - 8), weight)
 		}
 	}
 

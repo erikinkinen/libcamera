@@ -11,6 +11,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <stdint.h>
 #include <string>
 #include <tuple>
@@ -40,6 +41,8 @@ class Debayer;
 class FrameBuffer;
 class PixelFormat;
 class Stream;
+class SwStatsCpu;
+struct SwIspStats;
 struct StreamConfiguration;
 
 LOG_DECLARE_CATEGORY(SoftwareIsp)
@@ -83,6 +86,11 @@ public:
 			 const std::map<const Stream *, FrameBuffer *> &outputs);
 
 	void process(uint32_t frame, FrameBuffer *input, FrameBuffer *output);
+	int collectStats(uint32_t frame, FrameBuffer *input, const SwIspStats *stats);
+	const DebayerParams *conversionParams(uint32_t frame) const
+	{
+		return paramsFrame_ == frame ? &debayerParams_ : nullptr;
+	}
 
 	Signal<FrameBuffer *> inputBufferReady;
 	Signal<FrameBuffer *> outputBufferReady;
@@ -97,9 +105,13 @@ private:
 	void inputReady(FrameBuffer *input);
 	void outputReady(FrameBuffer *output);
 	std::unique_ptr<Debayer> debayer_;
+	SwStatsCpu *stats_ = nullptr; /* Owned by the debayer, idle in stats-only mode. */
+	size_t statsInputSize_ = 0;
+	bool statsRunning_ = false;
 	Thread ispWorkerThread_;
 	SharedMemObject<DebayerParams> sharedParams_;
 	DebayerParams debayerParams_;
+	std::optional<uint32_t> paramsFrame_;
 	DmaBufAllocator dmaHeap_;
 	bool ccmEnabled_;
 	bool lscEnabled_;

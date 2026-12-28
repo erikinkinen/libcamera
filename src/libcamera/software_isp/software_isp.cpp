@@ -25,6 +25,7 @@
 
 #include "libcamera/internal/bayer_format.h"
 #include "libcamera/internal/framebuffer.h"
+#include "libcamera/internal/mapped_framebuffer.h"
 #include "libcamera/internal/software_isp/debayer_params.h"
 #include "libcamera/internal/software_isp/quad_bayer.h"
 
@@ -106,6 +107,7 @@ SoftwareIsp::SoftwareIsp(PipelineHandler *pipe, const CameraSensor *sensor,
 		return;
 	}
 	stats->statsReady.connect(this, &SoftwareIsp::statsReady);
+	stats_ = stats.get();
 
 #if HAVE_DEBAYER_EGL
 	const GlobalConfiguration &configuration = cm._d()->configuration();
@@ -299,7 +301,7 @@ uint32_t SoftwareIsp::preferredInputStride(const PixelFormat &inputFormat, const
 /**
  * \brief Configure the SoftwareIsp object according to the passed in parameters
  * \param[in] inputCfg The input configuration
- * \param[in] outputCfgs The output configurations
+ * \param[in] outputCfgs The output configurations, empty for statistics only
  * \param[in] configInfo The IPA configuration data, received from the pipeline handler
  * \param[out] ipaControls The IPA controls to update
  * \return 0 on success, a negative errno on failure
@@ -314,6 +316,19 @@ int SoftwareIsp::configure(const StreamConfiguration &inputCfg,
 	int ret = ipa_->configure(configInfo, ipaControls);
 	if (ret < 0)
 		return ret;
+
+	statsInputSize_ = 0;
+	if (outputCfgs.empty()) {
+		if (inputCfg.pixelFormat != formats::SGRBG10 || inputCfg.size.isNull() ||
+		    inputCfg.stride / 2 < inputCfg.size.width || inputCfg.stride % 2)
+			return -EINVAL;
+		ret = stats_->configure(inputCfg, 1, { 96, 72 });
+		if (ret < 0)
+			return ret;
+		stats_->setWindow(Rectangle(inputCfg.size));
+		statsInputSize_ = static_cast<size_t>(inputCfg.size.height) * inputCfg.stride;
+		return 0;
+	}
 
 	ret = debayer_->configure(inputCfg, outputCfgs, ccmEnabled_, lscEnabled_);
 	if (ret < 0)
@@ -404,6 +419,12 @@ int SoftwareIsp::start()
 	if (ret)
 		return ret;
 
+	if (statsInputSize_) {
+		paramsFrame_.reset();
+		statsRunning_ = true;
+		return 0;
+	}
+
 	ispWorkerThread_.start();
 
 	return debayer_->invokeMethod(&Debayer::start,
@@ -420,6 +441,12 @@ int SoftwareIsp::start()
  */
 void SoftwareIsp::stop()
 {
+	if (statsRunning_) {
+		ipa_->stop();
+		statsRunning_ = false;
+		return;
+	}
+
 	if (!ispWorkerThread_.isRunning())
 		return;
 
@@ -459,9 +486,41 @@ void SoftwareIsp::process(uint32_t frame, FrameBuffer *input, FrameBuffer *outpu
 			       ConnectionTypeQueued, frame, input, output, debayerParams_);
 }
 
-void SoftwareIsp::saveIspParams([[maybe_unused]] uint32_t frame)
+/**
+ * \brief Collect exposure statistics before handing input to a hardware converter
+ * \param[in] frame Request sequence number
+ * \param[in] input Raw sensor buffer
+ * \param[in] stats Matching hardware statistics or nullptr to meter the raw buffer
+ *
+ * This operation completes the CPU read synchronously. As with the software
+ * path, frames outside the sampling cadence still generate IPA metadata.
+ */
+int SoftwareIsp::collectStats(uint32_t frame, FrameBuffer *input, const SwIspStats *stats)
+{
+	if (!statsRunning_ || input->planes().size() != 1 ||
+	    input->metadata().planes().size() != 1 ||
+	    input->metadata().planes()[0].bytesused < statsInputSize_)
+		return -EINVAL;
+
+	ipa_->computeParams(frame);
+	if (frame % SwStatsCpu::kStatPerNumFrames || (stats && stats->valid)) {
+		stats_->finishFrame(frame, 0, stats);
+		return 0;
+	}
+
+	DmaSyncer sync(input->planes()[0].fd, DmaSyncer::SyncType::Read);
+	MappedFrameBuffer mapped(input, MappedFrameBuffer::MapFlag::Read);
+	if (!mapped.isValid() || mapped.planes()[0].size() < statsInputSize_)
+		return -EINVAL;
+
+	stats_->processFrame(frame, 0, mapped);
+	return 0;
+}
+
+void SoftwareIsp::saveIspParams(uint32_t frame)
 {
 	debayerParams_ = *sharedParams_;
+	paramsFrame_ = frame;
 }
 
 void SoftwareIsp::setSensorCtrls(const ControlList &sensorControls)
