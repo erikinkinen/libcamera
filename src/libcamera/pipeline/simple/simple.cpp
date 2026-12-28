@@ -39,6 +39,7 @@
 #include "libcamera/internal/camera_sensor.h"
 #include "libcamera/internal/camera_sensor_properties.h"
 #include "libcamera/internal/converter.h"
+#include "libcamera/internal/converter/converter_v4l2_m2m.h"
 #include "libcamera/internal/delayed_controls.h"
 #include "libcamera/internal/device_enumerator.h"
 #include "libcamera/internal/formats.h"
@@ -51,6 +52,10 @@
 #include "libcamera/internal/v4l2_videodevice.h"
 
 #include "auto_focus.h"
+#include "mtk_dip.h"
+#include "mtk_raw.h"
+#include "mtk_stats.h"
+#include "ov16885.h"
 #include "stream_preferences.h"
 
 namespace libcamera {
@@ -254,9 +259,11 @@ struct SimplePipelineInfo {
 	/*
 	 * Using Software ISP is to be enabled per driver.
 	 *
-	 * The Software ISP can't be used together with the converters.
+	 * Ordinary scaling converters and the software ISP are mutually exclusive.
 	 */
 	bool swIspAllowed;
+	/* Optional demosaic alongside the software ISP's statistics path. */
+	const char *rawConverter = nullptr;
 };
 
 namespace {
@@ -267,7 +274,7 @@ static const SimplePipelineInfo supportedDevices[] = {
 	{ "intel-ipu6", {}, true },
 	{ "intel-ipu7", {}, true },
 	{ "j721e-csi2rx", {}, true },
-	{ "mtk-cam-mt6763", {}, true },
+	{ "mtk-cam-mt6763", {}, true, "mtk-dip-mt6763" },
 	{ "mtk-seninf", { { "mtk-mdp", 3 } }, false },
 	{ "mxc-isi", {}, false },
 	{ "qcom-camss", {}, true },
@@ -292,13 +299,14 @@ public:
 	bool isValid() const { return sensor_ != nullptr; }
 	SimplePipelineHandler *pipe();
 
-	int init();
+	int init(const SimplePipelineInfo &info);
 	int setupLinks();
 	int setupFormats(V4L2SubdeviceFormat *format,
 			 V4L2Subdevice::Whence whence,
 			 Transform transform = Transform::Identity);
 	void imageBufferReady(FrameBuffer *buffer);
 	void clearIncompleteRequests();
+	void clearRawRequests();
 
 	unsigned int streamIndex(const Stream *stream) const
 	{
@@ -337,6 +345,7 @@ public:
 		Size captureSize;
 		std::vector<PixelFormat> outputFormats;
 		SizeRange outputSizes;
+		bool rawConversion = false;
 	};
 
 	std::vector<Stream> streams_;
@@ -352,6 +361,8 @@ public:
 	V4L2Subdevice *frameStartEmitter_;
 
 	std::vector<Configuration> configs_;
+	std::vector<Configuration> rawConversions_;
+	bool hasRawConverter_ = false;
 	std::map<PixelFormat, std::vector<const Configuration *>> formats_;
 
 	std::unique_ptr<DelayedControls> delayedCtrls_;
@@ -362,7 +373,19 @@ public:
 		std::map<const Stream *, FrameBuffer *> outputs;
 	};
 	std::queue<RequestOutputs> conversionQueue_;
+	struct RawInput {
+		FrameBuffer *buffer;
+		RequestOutputs target;
+		std::optional<SwIspStats> stats;
+	};
+	std::queue<RawInput> rawQueue_;
+	MtkStats stats_;
+	V4L2M2MConverter *dip_ = nullptr;
+	bool dipMatrix_ = false;
 	bool useConversion_;
+	bool useConverter_ = false;
+	bool converterFailed_ = false;
+	MtkRaw rawCorrections_;
 
 	std::unique_ptr<Converter> converter_;
 	std::unique_ptr<SoftwareIsp> swIsp_;
@@ -376,6 +399,9 @@ private:
 	static std::vector<const MediaPad *> routedSourcePads(MediaPad *sink);
 
 	void tryCompleteRequest(Request *request);
+	void startRawStats();
+	void submitRawFrame(uint32_t frame);
+	void failRawConversion(int error);
 	void conversionInputDone(FrameBuffer *buffer);
 	void conversionOutputDone(FrameBuffer *buffer);
 
@@ -437,6 +463,7 @@ public:
 	V4L2Subdevice *subdev(const MediaEntity *entity);
 	std::shared_ptr<MediaDevice> converter() { return converter_; }
 	bool swIspEnabled() const { return swIspEnabled_; }
+	bool allowFixedRaw() const { return allowFixedRaw_; }
 
 protected:
 	int queueRequestDevice(Camera *camera, Request *request) override;
@@ -470,6 +497,7 @@ private:
 
 	std::shared_ptr<MediaDevice> converter_;
 	bool swIspEnabled_ = false;
+	bool allowFixedRaw_ = false;
 };
 
 /* -----------------------------------------------------------------------------
@@ -603,7 +631,7 @@ SimplePipelineHandler *SimpleCameraData::pipe()
 	return static_cast<SimplePipelineHandler *>(Camera::Private::pipe());
 }
 
-int SimpleCameraData::init()
+int SimpleCameraData::init(const SimplePipelineInfo &info)
 {
 	SimplePipelineHandler *pipe = SimpleCameraData::pipe();
 	int ret;
@@ -612,6 +640,18 @@ int SimpleCameraData::init()
 	std::shared_ptr<MediaDevice> converter = pipe->converter();
 	if (converter) {
 		converter_ = ConverterFactoryBase::create(converter);
+		if (converter_ && info.rawConverter) {
+			auto *m2m = dynamic_cast<V4L2M2MConverter *>(converter_.get());
+			if (m2m && MtkDip::supported(*m2m)) {
+				dip_ = m2m;
+				dipMatrix_ = MtkDip::supportsMatrix(*m2m);
+				LOG(SimplePipeline, Info) << "DIP supports per-frame colour controls"
+							  << (dipMatrix_ ? " with CCM" : "");
+			} else if (!pipe->allowFixedRaw()) {
+				LOG(SimplePipeline, Debug) << "DIP lacks per-frame colour controls";
+				converter_.reset();
+			}
+		}
 		if (!converter_) {
 			LOG(SimplePipeline, Warning)
 				<< "Failed to create converter, disabling format conversion";
@@ -623,14 +663,16 @@ int SimpleCameraData::init()
 	}
 
 	/*
-	 * Instantiate Soft ISP if this is enabled for the given driver and no converter is used.
+	 * Optional RAW converters rely on the same IPA as software debayering.
 	 */
-	if (!converter_ && pipe->swIspEnabled()) {
+	if (pipe->swIspEnabled()) {
 		swIsp_ = std::make_unique<SoftwareIsp>(pipe, sensor_.get(), &controlInfo_);
 		if (!swIsp_->isValid()) {
 			LOG(SimplePipeline, Warning)
 				<< "Failed to create software ISP, disabling software debayering";
 			swIsp_.reset();
+			dip_ = nullptr;
+			converter_.reset();
 		} else {
 			swIsp_->inputBufferReady.connect(this, &SimpleCameraData::conversionInputDone);
 			swIsp_->outputBufferReady.connect(this, &SimpleCameraData::conversionOutputDone);
@@ -655,6 +697,7 @@ int SimpleCameraData::init()
 	 * Generate the list of possible pipeline configurations by trying each
 	 * media bus format and size supported by the sensor.
 	 */
+	hasRawConverter_ = info.rawConverter != nullptr;
 	for (unsigned int code : sensor_->mbusCodes()) {
 		for (const Size &size : sensor_->sizes(code))
 			tryPipeline(code, size);
@@ -665,6 +708,12 @@ int SimpleCameraData::init()
 		return -EINVAL;
 	}
 
+	/* A second, higher-bit-depth capture path must not displace RAW8. */
+	if (hasRawConverter_)
+		std::stable_partition(configs_.begin(), configs_.end(), [](const auto &cfg) {
+			return cfg.captureFormat == formats::SGRBG8;
+		});
+
 	/* Map the pixel formats to configurations. */
 	for (const Configuration &config : configs_) {
 		formats_[config.captureFormat].push_back(&config);
@@ -674,8 +723,8 @@ int SimpleCameraData::init()
 	}
 
 	/* Advertise focus before a client chooses a processed stream. */
-	if (swIsp_ && formats_.count(formats::SGRBG8) &&
-	    !swIsp_->formats(formats::SGRBG8).empty())
+	if (swIsp_ && (!rawConversions_.empty() ||
+		       (formats_.count(formats::SGRBG8) && !swIsp_->formats(formats::SGRBG8).empty())))
 		focus_.init(sensor_->focusLens(), swIsp_->pipelineConfig(), controlInfo_);
 
 	properties_ = sensor_->properties();
@@ -748,15 +797,49 @@ void SimpleCameraData::tryPipeline(unsigned int code, const Size &size)
 			continue;
 		}
 
+		/*
+		 * Keep fixed-size DIP conversions separate from RAW and preview
+		 * ranking. RRZO sizes are present only on qualified CAM_A ports.
+		 * The sensor and bridge retain their native bus dimensions.
+		 */
+		if (converter_ && swIsp_ && pixelFormat == formats::SGRBG10) {
+			auto outputs = converter_->formats(pixelFormat);
+			Size scaled;
+			if (hasRawConverter_ && size == format.size)
+				scaled = simpleMtkScaledCapture(size, videoFormat.second);
+			if (std::find(outputs.begin(), outputs.end(), formats::YUYV) != outputs.end()) {
+				for (const Size &capture : { format.size, scaled }) {
+					if (capture.isNull() ||
+					    std::none_of(videoFormat.second.begin(), videoFormat.second.end(),
+							 [&](const SizeRange &range) { return range.contains(capture); }))
+						continue;
+
+					SizeRange sizes = converter_->sizes(capture);
+					if (sizes.min == capture && sizes.max == capture)
+						rawConversions_.push_back({ code, size, pixelFormat, capture,
+									    { formats::YUYV }, capture, true });
+				}
+			}
+		}
+
+		/* The native RAW10 path may support fewer sizes than RAW8. */
+		if (hasRawConverter_ &&
+		    std::none_of(videoFormat.second.begin(), videoFormat.second.end(),
+				 [&](const SizeRange &range) { return range.contains(format.size); }))
+			continue;
+
 		Configuration config;
 		config.code = code;
 		config.sensorSize = size;
 		config.captureFormat = pixelFormat;
 		config.captureSize = format.size;
 
-		if (converter_) {
+		if (converter_ && !swIsp_) {
 			config.outputFormats = converter_->formats(pixelFormat);
 			config.outputSizes = converter_->sizes(format.size);
+		} else if (hasRawConverter_ && swIsp_ && pixelFormat == formats::SGRBG10) {
+			/* The EGL preview shaders take RAW8 or packed RAW10. */
+			config.outputSizes = format.size;
 		} else if (swIsp_) {
 			config.outputFormats = swIsp_->formats(pixelFormat);
 			config.outputSizes = swIsp_->sizes(pixelFormat, format.size);
@@ -965,34 +1048,38 @@ void SimpleCameraData::imageBufferReady(FrameBuffer *buffer)
 	 * requeue the captured buffer for capture.
 	 */
 	if (useConversion_) {
+		auto stats = stats_.read(*buffer);
 		if (conversionQueue_.empty()) {
 			if (!rawStream_)
 				video_->queueBuffer(buffer);
 			return;
 		}
 
-		focus_.process(buffer, conversionQueue_.front().request);
+		focus_.process(buffer, conversionQueue_.front().request,
+			       stats ? stats->focus : std::nullopt);
 
-		if (converter_)
+		/*
+		 * Internal capture buffers free-wheel between requests. Snapshot
+		 * the controls before statistics outlive their delayed history.
+		 */
+		if (swIsp_ && frameStartEmitter_) {
+			SimpleFrameInfo *info = frameInfo_.find(request->sequence());
+			if (info)
+				info->sensorControls = delayedCtrls_->get(buffer->metadata().sequence);
+		}
+
+		if (useConverter_ && swIsp_) {
+			if (stats && stats->focus)
+				request->_d()->metadata().set(controls::FocusFoM, *stats->focus);
+			rawQueue_.push({ buffer, std::move(conversionQueue_.front()),
+					 stats ? std::optional(stats->stats) : std::nullopt });
+			conversionQueue_.pop();
+			if (rawQueue_.size() == 1)
+				startRawStats();
+			return;
+		} else if (useConverter_) {
 			converter_->queueBuffers(buffer, conversionQueue_.front().outputs);
-		else {
-			/*
-			 * Internal capture buffers free-wheel between requests.
-			 * Snapshot the controls using the capture sequence before
-			 * asynchronous statistics processing can outlive the
-			 * delayed controls history.
-			 */
-			if (frameStartEmitter_) {
-				SimpleFrameInfo *info = frameInfo_.find(request->sequence());
-				if (info)
-					info->sensorControls = delayedCtrls_->get(buffer->metadata().sequence);
-			}
-
-			/*
-			 * request->sequence() cannot be retrieved from `buffer' inside
-			 * queueBuffers because unique_ptr's make buffer->request() invalid
-			 * already here.
-			 */
+		} else {
 			swIsp_->queueBuffers(request->sequence(), buffer,
 					     conversionQueue_.front().outputs);
 		}
@@ -1006,9 +1093,87 @@ void SimpleCameraData::imageBufferReady(FrameBuffer *buffer)
 	tryCompleteRequest(request);
 }
 
+/*
+ * The IPA shares one statistics buffer and one parameters buffer. Wait for
+ * metadata before advancing the queue so that even an isolated IPA cannot
+ * read a subsequent frame's histogram or replace the current colour gains.
+ * The queue is bounded by the internal capture buffer count.
+ */
+void SimpleCameraData::startRawStats()
+{
+	const RawInput &input = rawQueue_.front();
+	Request *request = input.target.request;
+	int ret = converterFailed_ ? -EIO : 0;
+	if (!ret) {
+		swIsp_->queueRequest(request->sequence(), request->controls());
+		ret = swIsp_->collectStats(request->sequence(), input.buffer,
+					   input.stats ? &*input.stats : nullptr);
+	}
+	if (ret)
+		failRawConversion(ret);
+}
+
+void SimpleCameraData::submitRawFrame(uint32_t frame)
+{
+	const RawInput &input = rawQueue_.front();
+	const DebayerParams *params = swIsp_->conversionParams(frame);
+	if (input.target.request->sequence() != frame || !params ||
+	    input.target.outputs.size() != 1) {
+		failRawConversion(-EIO);
+		return;
+	}
+
+	/* Only modify a dequeued, exclusively owned capture buffer. */
+	auto internal = [&](const auto &b) { return b.get() == input.buffer; };
+	if (rawStream_ || std::none_of(conversionBuffers_.begin(), conversionBuffers_.end(), internal)) {
+		failRawConversion(-EINVAL);
+		return;
+	}
+
+	int ret = rawCorrections_.process(*input.buffer, *params);
+	if (!ret && dip_) {
+		ControlList ctrls = MtkDip::controls(*params, dipMatrix_);
+		ret = dip_->applyControls(input.target.outputs.begin()->first, ctrls);
+	}
+	/* OUTPUT QBUF snapshots the controls for this specific capture. */
+	if (!ret)
+		ret = converter_->queueBuffers(input.buffer, input.target.outputs);
+	if (ret) {
+		failRawConversion(ret);
+		return;
+	}
+
+	rawQueue_.pop();
+	if (!rawQueue_.empty())
+		startRawStats();
+}
+
+void SimpleCameraData::failRawConversion(int error)
+{
+	if (!converterFailed_) {
+		LOG(SimplePipeline, Error) << "RAW conversion failed: " << error;
+		converterFailed_ = true;
+		/* A failed QBUF may have left the input queued. */
+		converter_->stop();
+	}
+	clearRawRequests();
+	clearIncompleteRequests();
+}
+
+void SimpleCameraData::clearRawRequests()
+{
+	while (!rawQueue_.empty()) {
+		Request *request = rawQueue_.front().target.request;
+		frameInfo_.destroy(request->sequence());
+		rawQueue_.pop();
+		pipe()->cancelRequest(request);
+	}
+}
+
 void SimpleCameraData::clearIncompleteRequests()
 {
 	while (!conversionQueue_.empty()) {
+		frameInfo_.destroy(conversionQueue_.front().request->sequence());
 		pipe()->cancelRequest(conversionQueue_.front().request);
 		conversionQueue_.pop();
 	}
@@ -1076,6 +1241,10 @@ void SimpleCameraData::metadataReady(uint32_t frame, const ControlList &metadata
 
 	info->request->_d()->metadata().merge(metadata);
 	info->metadataProcessed = true;
+	if (useConverter_ && swIsp_ && !rawQueue_.empty()) {
+		submitRawFrame(frame);
+		return;
+	}
 	tryCompleteRequest(info->request);
 }
 
@@ -1236,7 +1405,9 @@ CameraConfiguration::Status SimpleCameraConfiguration::validate()
 	 * request a supported pixel format.
 	 */
 	const std::vector<const SimpleCameraData::Configuration *> *configs =
-		&data_->formats_.begin()->second;
+		data_->hasRawConverter_
+			? &data_->formats_.at(data_->configs_.front().captureFormat)
+			: &data_->formats_.begin()->second;
 
 	auto rawIter = data_->formats_.find(requestedRawFormat);
 	if (rawIter != data_->formats_.end()) {
@@ -1278,6 +1449,9 @@ CameraConfiguration::Status SimpleCameraConfiguration::validate()
 	pipeConfig_ = nullptr;
 
 	for (const SimpleCameraData::Configuration *pipeConfig : *configs) {
+		if (processedCount && pipeConfig->outputFormats.empty())
+			continue;
+
 		const Size &captureSize = pipeConfig->captureSize;
 		const Size &maxOutputSize = pipeConfig->outputSizes.max;
 		bool curCfgPacked = false;
@@ -1311,6 +1485,17 @@ CameraConfiguration::Status SimpleCameraConfiguration::validate()
 	/* If no configuration was large enough, select the largest one. */
 	if (!pipeConfig_)
 		pipeConfig_ = maxPipeConfig;
+
+	for (const auto &candidate : data_->rawConversions_) {
+		if (simpleRawConversion(config_.front(), config_.size(),
+					candidate.captureFormat, candidate.captureSize)) {
+			pipeConfig_ = &candidate;
+			break;
+		}
+	}
+
+	if (!pipeConfig_)
+		return Invalid;
 
 	LOG(SimplePipeline, Debug)
 		<< "Picked "
@@ -1430,8 +1615,12 @@ CameraConfiguration::Status SimpleCameraConfiguration::validate()
 
 		/* Set the stride and frameSize. */
 		if (needConversion_ && !raw) {
+			/* Capture TRY_FMT on a fixed-size converter follows its input. */
+			if (pipeConfig_->rawConversion &&
+			    !data_->converter_->sizes(cfg.size).contains(cfg.size))
+				return Invalid;
 			std::tie(cfg.stride, cfg.frameSize) =
-				data_->converter_
+				(data_->converter_ && (!data_->swIsp_ || pipeConfig_->rawConversion))
 					? data_->converter_->strideAndFrameSize(cfg.pixelFormat,
 										cfg.size)
 					: data_->swIsp_->strideAndFrameSize(cfg.pixelFormat,
@@ -1512,7 +1701,8 @@ SimplePipelineHandler::generateConfiguration(Camera *camera, std::span<const Str
 	std::map<PixelFormat, std::vector<SizeRange>> rawFormats;
 
 	for (const SimpleCameraData::Configuration &cfg : data->configs_) {
-		rawFormats[cfg.captureFormat].push_back(cfg.captureSize);
+		if (!processedRequested || !cfg.outputFormats.empty())
+			rawFormats[cfg.captureFormat].push_back(cfg.captureSize);
 		for (PixelFormat format : cfg.outputFormats)
 			processedFormats[format].push_back(cfg.outputSizes);
 	}
@@ -1551,6 +1741,13 @@ SimplePipelineHandler::generateConfiguration(Camera *camera, std::span<const Str
 			sizes.erase(++cur, sizes.end());
 		}
 	};
+	/* Preserve the software ISP default even if YUYV sorts first. */
+	PixelFormat defaultProcessed = processedFormats.empty()
+					      ? PixelFormat{} : processedFormats.begin()->first;
+	if (roles.size() == 1 && processedRequested)
+		for (const auto &cfg : data->rawConversions_)
+			processedFormats[formats::YUYV].push_back(cfg.outputSizes);
+
 	setUpFormatSizes(processedFormats);
 	setUpFormatSizes(rawFormats);
 
@@ -1563,9 +1760,14 @@ SimplePipelineHandler::generateConfiguration(Camera *camera, std::span<const Str
 	for (StreamRole role : roles) {
 		const auto &formats = (role == StreamRole::Raw ? rawFormats : processedFormats);
 		StreamConfiguration cfg{ StreamFormats{ formats } };
-		cfg.pixelFormat = formats.begin()->first;
+		if (role != StreamRole::Raw)
+			cfg.pixelFormat = defaultProcessed;
+		else if (data->hasRawConverter_)
+			cfg.pixelFormat = data->configs_.front().captureFormat;
+		else
+			cfg.pixelFormat = formats.begin()->first;
 		const Size preview = data->swIsp_ ? data->swIsp_->pipelineConfig().previewSize : Size{};
-		cfg.size = simpleDefaultSize(role, formats.begin()->second[0], preview);
+		cfg.size = simpleDefaultSize(role, formats.at(cfg.pixelFormat).front(), preview);
 
 		config->addConfiguration(cfg);
 	}
@@ -1629,7 +1831,7 @@ int SimplePipelineHandler::configure(Camera *camera, CameraConfiguration *c)
 	captureFormat.size = pipeConfig->captureSize;
 
 	uint32_t requested_bpl = 0;
-	if (data->swIsp_)
+	if (data->swIsp_ && !pipeConfig->rawConversion)
 		requested_bpl = data->swIsp_->preferredInputStride(videoFormat.toPixelFormat(), pipeConfig->captureSize);
 	captureFormat.planes[0].bpl = requested_bpl;
 
@@ -1662,6 +1864,7 @@ int SimplePipelineHandler::configure(Camera *camera, CameraConfiguration *c)
 	/* Configure the converter if needed. */
 	std::vector<std::reference_wrapper<const StreamConfiguration>> outputCfgs;
 	data->useConversion_ = config->needConversion();
+	data->useConverter_ = data->converter_ && (!data->swIsp_ || pipeConfig->rawConversion);
 
 	data->rawStream_ = nullptr;
 	for (unsigned int i = 0; i < config->size(); ++i) {
@@ -1688,18 +1891,27 @@ int SimplePipelineHandler::configure(Camera *camera, CameraConfiguration *c)
 	inputCfg.stride = captureFormat.planes[0].bpl;
 	inputCfg.bufferCount = kNumInternalBuffers;
 
-	if (data->converter_) {
-		return data->converter_->configure(inputCfg, outputCfgs);
-	} else {
-		ipa::softisp::IPAConfigInfo configInfo;
-		configInfo.sensorInfo = sensorInfo;
-		configInfo.sensorControls = data->sensor_->controls();
-		ret = data->swIsp_->configure(inputCfg, outputCfgs, configInfo, &data->controlInfo_);
-		if (!ret)
-			data->focus_.configure(data->rawStream_ ? nullptr : &inputCfg,
-					       data->controlInfo_);
-		return ret;
+	if (data->useConverter_) {
+		ret = data->converter_->configure(inputCfg, outputCfgs);
+		if (ret || !data->swIsp_)
+			return ret;
+		/* The converter produces the image, the IPA still drives exposure. */
+		ret = data->rawCorrections_.configure(inputCfg,
+						       ov16885PdafMode(data->sensor_->model(), inputCfg));
+		if (ret)
+			return ret;
+		data->stats_.configure(inputCfg.size, inputCfg.stride, pipeConfig->sensorSize);
+		outputCfgs.clear();
 	}
+
+	ipa::softisp::IPAConfigInfo configInfo;
+	configInfo.sensorInfo = sensorInfo;
+	configInfo.sensorControls = data->sensor_->controls();
+	ret = data->swIsp_->configure(inputCfg, outputCfgs, configInfo, &data->controlInfo_);
+	if (!ret)
+		data->focus_.configure(data->rawStream_ ? nullptr : &inputCfg,
+				       data->controlInfo_);
+	return ret;
 }
 
 int SimplePipelineHandler::exportFrameBuffers(Camera *camera, Stream *stream,
@@ -1713,7 +1925,7 @@ int SimplePipelineHandler::exportFrameBuffers(Camera *camera, Stream *stream,
 	 * whether the converter is used or not.
 	 */
 	if (data->useConversion_ && stream != data->rawStream_)
-		return data->converter_
+		return data->useConverter_
 			       ? data->converter_->exportBuffers(stream, count, buffers)
 			       : data->swIsp_->exportBuffers(stream, count, buffers);
 	else
@@ -1768,6 +1980,8 @@ int SimplePipelineHandler::start(Camera *camera, const ControlList *controls)
 						      &DelayedControls::applyControls);
 	}
 
+	if (data->useConversion_ && data->useConverter_ && data->dip_)
+		data->stats_.start(data->entities_.back().entity, kNumInternalBuffers);
 	ret = video->streamOn();
 	if (ret < 0) {
 		stop(camera);
@@ -1775,12 +1989,11 @@ int SimplePipelineHandler::start(Camera *camera, const ControlList *controls)
 	}
 
 	if (data->useConversion_) {
-		if (data->converter_)
+		data->converterFailed_ = false;
+		if (data->useConverter_)
 			ret = data->converter_->start();
-		else if (data->swIsp_)
+		if (!ret && data->swIsp_)
 			ret = data->swIsp_->start();
-		else
-			ret = 0;
 
 		if (ret < 0) {
 			stop(camera);
@@ -1811,13 +2024,15 @@ void SimplePipelineHandler::stopDevice(Camera *camera)
 	}
 
 	if (data->useConversion_) {
-		if (data->converter_)
+		data->clearRawRequests();
+		if (data->useConverter_ && !data->converterFailed_)
 			data->converter_->stop();
-		else if (data->swIsp_)
+		if (data->swIsp_)
 			data->swIsp_->stop();
 	}
 
 	video->streamOff();
+	data->stats_.stop();
 	data->focus_.stop();
 	video->releaseBuffers();
 
@@ -1838,6 +2053,9 @@ int SimplePipelineHandler::queueRequestDevice(Camera *camera, Request *request)
 	std::map<const Stream *, FrameBuffer *> buffers;
 	bool metadataRequired = false;
 
+	if (data->useConversion_ && data->converterFailed_)
+		return -EIO;
+
 	for (auto &[stream, buffer] : request->buffers()) {
 		/*
 		 * If conversion is needed, push the buffer to the converter
@@ -1857,7 +2075,7 @@ int SimplePipelineHandler::queueRequestDevice(Camera *camera, Request *request)
 	data->frameInfo_.create(request, metadataRequired);
 	if (data->useConversion_) {
 		data->conversionQueue_.push({ request, std::move(buffers) });
-		if (data->swIsp_)
+		if (data->swIsp_ && !data->useConverter_)
 			data->swIsp_->queueRequest(request->sequence(), request->controls());
 	}
 
@@ -1979,6 +2197,7 @@ bool SimplePipelineHandler::matchDevice(std::shared_ptr<MediaDevice> media,
 	}
 
 	std::optional<bool> swIspEnabled;
+	std::optional<bool> rawConverter;
 	const GlobalConfiguration &configuration = cameraManager()->_d()->configuration();
 	for (const ValueNode &entry :
 	     configuration.configuration()["pipelines"]["simple"]["supported_devices"]
@@ -1987,6 +2206,7 @@ bool SimplePipelineHandler::matchDevice(std::shared_ptr<MediaDevice> media,
 		if (name != info.driver)
 			continue;
 
+		rawConverter = entry["raw_converter"].get<bool>();
 		swIspEnabled = entry["software_isp"].get<bool>();
 		if (swIspEnabled) {
 			LOG(SimplePipeline, Debug)
@@ -2007,10 +2227,13 @@ bool SimplePipelineHandler::matchDevice(std::shared_ptr<MediaDevice> media,
 		/*
 		 * When the software ISP is enabled, the simple pipeline handler
 		 * exposes the raw stream, giving a total of two streams. This
-		 * is mutually exclusive with the presence of a converter.
+		 * also applies to an optional native-size RAW converter.
 		 */
 		numStreams = 2;
 		swIspEnabled_ = true;
+		allowFixedRaw_ = rawConverter.value_or(false);
+		if (info.rawConverter && rawConverter.value_or(true))
+			converter_ = acquireMediaDevice(enumerator, DeviceMatch(info.rawConverter));
 	} else if (converter.dev) {
 		converter_ = std::move(converter.dev);
 		numStreams = converter.streams;
@@ -2114,7 +2337,7 @@ bool SimplePipelineHandler::matchDevice(std::shared_ptr<MediaDevice> media,
 	bool registered = false;
 
 	for (std::unique_ptr<SimpleCameraData> &data : pipelines) {
-		int ret = data->init();
+		int ret = data->init(info);
 		if (ret < 0)
 			continue;
 

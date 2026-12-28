@@ -32,7 +32,7 @@ public:
 		  ControlInfoMap &controls);
 	void configure(const StreamConfiguration *input, ControlInfoMap &controls);
 	void start(const ControlList *controls);
-	void process(FrameBuffer *buffer, Request *request);
+	void process(FrameBuffer *buffer, Request *request, std::optional<int32_t> focusScore);
 	void stop();
 
 private:
@@ -45,6 +45,8 @@ private:
 	uint16_t step_ = 0;
 	Size size_;
 	unsigned int stride_ = 0;
+	bool raw10_ = false;
+	FocusMetric metric_;
 	std::optional<ContrastAf> focus_;
 };
 

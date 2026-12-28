@@ -46,6 +46,7 @@ file structure:
         supported_devices:
           - driver: # driver name, e.g. `mxc-isi`
             software_isp: # true/false
+            raw_converter: # true/false
     software_isp:
       copy_input_buffer: # true/false
       measure:
@@ -156,6 +157,49 @@ pipelines.simple.supported_devices.driver, pipelines.simple.supported_devices.so
    Example `driver` value: ``mxc-isi``
 
    Example `software_isp` value: ``true``
+
+pipelines.simple.supported_devices.raw_converter
+   On ``mtk-cam-mt6763``, automatically offer hardware conversion for a single
+   native-size YUYV stream when the sensor and capture node support unpacked
+   SGRBG10 at that size and the MT6763 DIP supports per-frame colour controls.
+   The software ISP must remain enabled. Its IPA computes sensor controls,
+   black level, red and blue gains, gamma and contrast from the same raw input.
+   When the driver exposes a colour matrix, the IPA also supplies the colour
+   correction and saturation transform. If the capture node advertises RRZO
+   resizing, hardware conversion also supports 1280×720 from 1920×1080 and
+   1280×960 from 2304×1728 or 2328×1752. Other scaled previews and output
+   formats retain the software path.
+
+   For OV16885 and S5K3P9, the tuning files include five white-balance
+   illuminants, four colour matrices and three 17×17 lens shading grids
+   from the stock Android sensor profiles. The IPA interpolates the matrices
+   using inverse squared distance in red/green and blue/green gain space.
+   At a reference gain it uses that matrix directly.
+
+   Lens shading uses the profile's temperature thresholds with hysteresis.
+   The IPA resamples the selected grid for the sensor crop. Gains use the
+   software ISP's UQ2.6 representation, limiting some corner gains to 255/64.
+   These are model defaults and do not include per-module calibration. For
+   hardware conversion the pipeline applies the gains above black level in
+   private RAW buffers before submitting them to DIP. Set the request
+   control ``LensShadingCorrectionEnable`` to ``false`` to disable correction.
+
+   Set this option to ``false`` to disable hardware conversion, or ``true``
+   to allow older converters with a fixed colour profile for diagnostics.
+   The full-resolution OV16885 path interpolates masked phase detection pixels
+   in private converter inputs. Application RAW streams retain sensor samples.
+
+   With per-frame controls, the pipeline also opens the matching CAM_A
+   metadata node when available. It accepts a statistics packet only when
+   its sequence and timestamp match the raw capture and its colour and
+   luminance agree with samples of that frame. Missing or invalid packets
+   fall back to software metering without waiting for metadata.
+
+   Valid focus statistics supply ``FocusFoM`` and drive continuous autofocus
+   if available at the first measurement. The lens holds position across
+   isolated missing samples. After three consecutive misses, autofocus
+   restarts using Bayer gradients for the remainder of the stream, so the
+   algorithm never compares scores from different sources.
 
 software_isp.copy_input_buffer
    Define whether input buffers should be copied into standard (cached)

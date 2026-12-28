@@ -55,7 +55,8 @@ void SimpleAutoFocus::configure(const StreamConfiguration *input, ControlInfoMap
 		return;
 
 	stride_ = 0;
-	if (input && input->pixelFormat == formats::SGRBG8) {
+	raw10_ = input && input->pixelFormat == formats::SGRBG10;
+	if (input && (input->pixelFormat == formats::SGRBG8 || raw10_)) {
 		size_ = input->size;
 		stride_ = input->stride;
 	}
@@ -106,22 +107,41 @@ void SimpleAutoFocus::start(const ControlList *ctrls)
 	if (current < infinity_ || current > macro_)
 		return;
 
+	metric_ = {};
 	focus_.emplace(infinity_, macro_, current, step_);
 	if (ctrls)
 		applyControls(*ctrls);
 	LOG(SimplePipeline, Debug) << "Starting centre contrast scan";
 }
 
-void SimpleAutoFocus::process(FrameBuffer *buffer, Request *request)
+void SimpleAutoFocus::process(FrameBuffer *buffer, Request *request,
+			      std::optional<int32_t> focusScore)
 {
 	if (!focus_)
 		return;
 
 	bool scanning = focus_->scanning();
 	applyControls(request->controls());
+	if (raw10_)
+		focus_->frameStart(buffer->metadata().timestamp);
 
 	double score = -1;
-	if (focus_->needsSample() && buffer->planes().size() == 1 &&
+	using Action = FocusMetric::Action;
+	Action action = Action::Software;
+	if (focus_->needsSample())
+		action = metric_.select(focusScore.has_value());
+
+	if (action == Action::Hardware) {
+		score = *focusScore;
+	} else if (action == Action::Restart) {
+		int current = focus_->position();
+		bool pausing = focus_->pausing();
+		focus_.emplace(infinity_, macro_, current, step_);
+		if (pausing)
+			focus_->pause(true);
+		LOG(SimplePipeline, Debug) << "Restarting focus with software gradients";
+	} else if (action == Action::Software && focus_->needsSample() &&
+	    buffer->planes().size() == 1 &&
 	    buffer->metadata().planes().size() == 1) {
 		DmaSyncer sync(buffer->planes()[0].fd, DmaSyncer::SyncType::Read);
 		MappedFrameBuffer mapped(buffer, MappedFrameBuffer::MapFlag::Read);
@@ -129,18 +149,22 @@ void SimpleAutoFocus::process(FrameBuffer *buffer, Request *request)
 		if (mapped.isValid() && used <= mapped.planes()[0].size())
 			score = ContrastAf::contrast(mapped.planes()[0].first(used),
 						     size_.width, size_.height,
-						     stride_);
+						     stride_, raw10_);
 	}
 
 	/* Check the cached control even while paused or monitoring a scene. */
 	int previous = focus_->position();
-	int next = focus_->advance(score);
+	int next = action == Action::Wait ? previous : focus_->advance(score);
 	if (lens_->focusPosition() != previous ||
 	    (previous != next && lens_->setFocusPosition(next))) {
 		LOG(SimplePipeline, Warning) << "Stopping centre contrast scan";
 		focus_.reset();
 		request->_d()->metadata().set(controls::AfState, controls::AfStateFailed);
 		return;
+	}
+	if (raw10_ && previous != next) {
+		using namespace std::chrono;
+		focus_->lensMoved(duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count());
 	}
 
 	if (scanning && !focus_->scanning()) {
