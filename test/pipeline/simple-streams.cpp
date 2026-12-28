@@ -34,6 +34,33 @@ protected:
 
 		const Size wide{ 1920, 1080 };
 		const Size binned{ 2304, 1728 };
+		const Size front{ 2328, 1752 };
+		const Size hd{ 1280, 720 };
+		const Size preview43{ 1280, 960 };
+		if (!simpleMtkScaledCapture(wide, { wide, binned }).isNull() ||
+		    !simpleMtkScaledCapture(wide, { wide, preview43 }).isNull() ||
+		    !simpleMtkScaledCapture(front, { front, hd }).isNull() ||
+		    !simpleMtkScaledCapture(wide, { range }).isNull() ||
+		    !simpleMtkScaledCapture({ 4608, 3456 }, { preview43 }).isNull() ||
+		    simpleMtkScaledCapture(wide, { wide, hd }) != hd ||
+		    simpleMtkScaledCapture(binned, { binned, preview43 }) != preview43 ||
+		    simpleMtkScaledCapture(front, { front, preview43 }) != preview43)
+			return TestFail;
+		StreamConfiguration output;
+		output.size = wide;
+		output.pixelFormat = formats::YUYV;
+		if (!simpleRawConversion(output, 1, formats::SGRBG10, wide) ||
+		    simpleRawConversion(output, 2, formats::SGRBG10, wide) ||
+		    simpleRawConversion(output, 1, formats::SGRBG8, wide) ||
+		    simpleRawConversion(output, 1, formats::SGRBG10_CSI2P, wide) ||
+		    simpleRawConversion(output, 1, formats::SGRBG10, binned)) {
+			std::cerr << "Unexpected RAW converter mode" << std::endl;
+			return TestFail;
+		}
+		output.pixelFormat = formats::BGR888;
+		if (simpleRawConversion(output, 1, formats::SGRBG10, wide))
+			return TestFail;
+
 		std::array<Size, 3> sizes{ wide, binned, Size{ 4608, 3456 } };
 		auto pick = [&sizes](const Size &out, bool scale) {
 			Size best = sizes.front();

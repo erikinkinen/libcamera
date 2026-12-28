@@ -5,12 +5,43 @@
 
 #pragma once
 
+#include <algorithm>
 #include <stdint.h>
+#include <vector>
 
+#include <libcamera/formats.h>
 #include <libcamera/geometry.h>
 #include <libcamera/stream.h>
 
 namespace libcamera {
+
+/* DIP always demosaics at the size supplied by the capture node. */
+inline bool simpleRawConversion(const StreamConfiguration &output, unsigned int streams,
+				const PixelFormat &input, const Size &size)
+{
+	return streams == 1 && input == formats::SGRBG10 &&
+	       output.pixelFormat == formats::YUYV && output.size == size;
+}
+
+/* RRZO operates between the full-size sensor bus and the capture node. */
+inline Size simpleMtkResize(const Size &sensor)
+{
+	if (sensor == Size(1920, 1080))
+		return { 1280, 720 };
+	if (sensor == Size(2304, 1728) || sensor == Size(2328, 1752))
+		return { 1280, 960 };
+	return {};
+}
+
+inline Size simpleMtkScaledCapture(const Size &sensor, const std::vector<SizeRange> &sizes)
+{
+	const Size scaled = simpleMtkResize(sensor);
+	if (std::any_of(sizes.begin(), sizes.end(), [&](const SizeRange &range) {
+		    return range.min == scaled && range.max == scaled;
+	    }))
+		return scaled;
+	return {};
+}
 
 inline Size simpleDefaultSize(StreamRole role, const SizeRange &range, const Size &preview)
 {

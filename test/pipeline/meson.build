@@ -5,7 +5,15 @@ pipeline_tests = [
 ]
 
 if pipelines.contains('simple')
-    pipeline_tests += [{'name': 'simple-streams', 'sources': ['simple-streams.cpp']}]
+    pipeline_tests += [
+        {'name': 'simple-streams', 'sources': ['simple-streams.cpp']},
+        {'name': 'raw-stats', 'sources': ['raw-stats.cpp']},
+        {'name': 'mtk-stats', 'sources': ['mtk-stats.cpp']},
+        {'name': 'ov16885-pdaf', 'sources': ['ov16885-pdaf.cpp']},
+    ]
+    if enabled_ipa_names.contains('softisp')
+        pipeline_tests += [{'name': 'mtk-dip', 'sources': ['mtk-dip.cpp']}]
+    endif
 endif
 
 foreach test : pipeline_tests
