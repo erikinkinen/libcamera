@@ -29,14 +29,9 @@ public:
 			 const LscDescriptor &descriptor) override;
 
 	LscImplementation::ComponentsMap
-	sampleForCrop([[maybe_unused]] const Rectangle &cropRectangle,
-		      [[maybe_unused]] std::span<const double> xPos,
-		      [[maybe_unused]] std::span<const double> yPos) override
-	{
-		LOG(LscTable, Warning)
-			<< "Tabular LSC data doesn't support resampling";
-		return lscData_;
-	}
+	sampleForCrop(const Rectangle &cropRectangle,
+		      std::span<const double> xPos,
+		      std::span<const double> yPos) override;
 
 private:
 	int parseLscComponent(const ValueNode &yamlSet,
@@ -47,6 +42,8 @@ private:
 					 unsigned int numVSamples);
 
 	LscImplementation::ComponentsMap lscData_;
+	Size sensorSize_;
+	Size grid_;
 };
 
 } /* namespace ipa */

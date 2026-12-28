@@ -7,6 +7,9 @@
 
 #include "lsc_table.h"
 
+#include <algorithm>
+#include <cmath>
+
 namespace libcamera {
 
 LOG_DEFINE_CATEGORY(LscTable)
@@ -40,6 +43,11 @@ namespace ipa {
 int LscTable::parseLscData(const ValueNode &sets,
 			   const LscDescriptor &descriptor)
 {
+	if (descriptor.resampleTable) {
+		sensorSize_ = descriptor.sensorSize;
+		grid_ = Size(descriptor.numHSamples, descriptor.numVSamples);
+	}
+
 	for (const auto &set : sets.asList()) {
 		uint32_t ct = set["ct"].get<uint32_t>(0);
 
@@ -54,6 +62,42 @@ int LscTable::parseLscData(const ValueNode &sets,
 	}
 
 	return 0;
+}
+
+LscImplementation::ComponentsMap
+LscTable::sampleForCrop(const Rectangle &crop, std::span<const double> xPos,
+			std::span<const double> yPos)
+{
+	if (!sensorSize_.width || !sensorSize_.height || !crop.width || !crop.height ||
+	    crop == Rectangle(sensorSize_) || grid_.width < 2 || grid_.height < 2)
+		return lscData_;
+
+	/* The table is a uniform grid spanning the active array. The crop
+	 * origin is relative to that array, even if optical margins precede it.
+	 */
+	ComponentsMap output;
+	for (const auto &[ct, planes] : lscData_) {
+		for (const auto &[key, src] : planes) {
+			auto &dst = output[ct][key];
+			dst.reserve(xPos.size() * yPos.size());
+			for (double v : yPos) {
+				double y = (grid_.height - 1) * std::clamp(
+					(crop.y + v * crop.height) / sensorSize_.height, 0.0, 1.0);
+				unsigned int iy = std::min<unsigned int>(y, grid_.height - 2);
+				for (double u : xPos) {
+					double x = (grid_.width - 1) * std::clamp(
+						(crop.x + u * crop.width) / sensorSize_.width, 0.0, 1.0);
+					unsigned int ix = std::min<unsigned int>(x, grid_.width - 2);
+					unsigned int i = iy * grid_.width + ix;
+					double upper = std::lerp(src[i], src[i + 1], x - ix);
+					i += grid_.width;
+					double lower = std::lerp(src[i], src[i + 1], x - ix);
+					dst.push_back(std::round(std::lerp(upper, lower, y - iy)));
+				}
+			}
+		}
+	}
+	return output;
 }
 
 int LscTable::parseLscComponent(const ValueNode &yamlSet,

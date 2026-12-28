@@ -361,11 +361,8 @@ void LscAlgorithmBase::process(lsc::FrameContext &context, ControlList &metadata
  * At LscAlgorithm::configure() time the LSC tables are re-sampled on the
  * sensor's crop rectangle in use to adapt them to the configuration in use for
  * a streaming session. Polynomial LSC tables support re-sampling and can be
- * applied to any sensor configuration. Grid-based LSC tables cannot currently
- * be re-sampled and the configuration as parsed from the tuning file is used
- * for all sensor configurations providing best-effort results.
- *
- * \todo Implement grid based re-sampling
+ * applied to any sensor configuration. Grid-based LSC tables can opt in to
+ * bilinear resampling when the descriptor specifies the calibrated sensor size.
  *
  * After re-sampling, the LSC tables gain values are converted from their
  * floating point representation (LscImplementation::Components) to the

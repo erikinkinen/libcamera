@@ -34,7 +34,10 @@ namespace ipa {
  *
  * \var LscDescriptor::sensorSize
  * \brief The physical sensor size. This is the largest frame size used to
- * generate the LSC table. Only used by the polynomial LSC algorithm
+ * generate the LSC table. Used for polynomial and resampled table data
+ *
+ * \var LscDescriptor::resampleTable
+ * \brief Resample a uniform, full-array table at the current crop's grid
  *
  * \todo: Most likely the reference frame should be native_size.
  * Let's wait how the internal discussions progress.
@@ -121,12 +124,10 @@ namespace ipa {
  * - A list of gain values (LscTable)
  * - A radial polynomial (LscPolynomial)
  *
- * Table-based LSC tables are generated using an image at a fixed resolution and
- * can't at the moment be re-sampled when a different resolution is used for a
- * streaming session. Re-sampling a grid LSC table will return the same table
- * as loaded from the tuning file.
- *
- * \todo: Implement grid based re-sampling
+ * Tabular data is passed through unchanged unless
+ * LscDescriptor::resampleTable is set. In that case the input table must span
+ * the active array at equally spaced positions. Crops are relative to that
+ * array and the new table is sampled using bilinear interpolation.
  *
  * Polynomial configurations are more flexible and can be re-sampled for a given
  * sensor frame resolution using a list of horizontal and vertical nodes that

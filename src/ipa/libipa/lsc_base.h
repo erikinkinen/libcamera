@@ -28,6 +28,7 @@ struct LscDescriptor {
 	unsigned int numHSamples;
 	unsigned int numVSamples;
 	Size sensorSize;
+	bool resampleTable = false;
 };
 
 class LscImplementation
