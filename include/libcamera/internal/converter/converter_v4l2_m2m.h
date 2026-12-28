@@ -15,6 +15,8 @@
 #include <tuple>
 #include <vector>
 
+#include <linux/videodev2.h>
+
 #include <libcamera/base/log.h>
 #include <libcamera/base/signal.h>
 
@@ -75,6 +77,7 @@ public:
 	std::pair<Rectangle, Rectangle> inputCropBounds(const Stream *stream) override;
 
 	int applyControls(const Stream *stream, ControlList &ctrls, const V4L2Request *request = nullptr);
+	const v4l2_query_ext_ctrl *controlInfo(uint32_t id) const;
 
 	int allocateRequests(unsigned int count,
 			     std::vector<std::unique_ptr<V4L2Request>> *requests);

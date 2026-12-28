@@ -296,6 +296,10 @@ V4L2M2MConverter::V4L2M2MConverter(std::shared_ptr<MediaDevice> media)
 		return;
 	}
 
+	/* This fixed-geometry converter has no selection interface. */
+	if (media->driver() == "mtk-dip-mt6763")
+		return;
+
 	ret = getCropBounds(m2m_->output(), inputCropBounds_.first,
 			    inputCropBounds_.second);
 	if (!ret && inputCropBounds_.first != inputCropBounds_.second) {
@@ -781,6 +785,16 @@ int V4L2M2MConverter::applyControls(const Stream *stream, ControlList &ctrls,
 }
 
 /**
+ * \brief Query the converter control type, range and dimensions
+ * \param[in] id V4L2 control ID
+ * \return The control descriptor or nullptr if unavailable
+ */
+const v4l2_query_ext_ctrl *V4L2M2MConverter::controlInfo(uint32_t id) const
+{
+	return m2m_ ? m2m_->capture()->controlInfo(id) : nullptr;
+}
+
+/**
  * \copydoc libcamera::MediaDevice::allocateRequests
  */
 int V4L2M2MConverter::allocateRequests(unsigned int count,
@@ -816,6 +830,7 @@ bool V4L2M2MConverter::supportsRequests()
  * what each converter supports feature-wise.
  */
 static std::initializer_list<std::string> compatibles = {
+	"mtk-dip-mt6763",
 	"mtk-mdp",
 	"pxp",
 };
