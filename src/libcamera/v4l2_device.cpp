@@ -868,6 +868,8 @@ void V4L2Device::eventAvailable()
 		return;
 	}
 
+	frameStartTime_ = event.pending ? 0 : event.timestamp.tv_sec * 1000000000ULL +
+					      event.timestamp.tv_nsec;
 	frameStart.emit(event.u.frame_sync.frame_sequence);
 }
 

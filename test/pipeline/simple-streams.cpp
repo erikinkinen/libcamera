@@ -9,6 +9,7 @@
 
 #include <libcamera/stream.h>
 
+#include "../../src/libcamera/pipeline/simple/mtk_flash_timing.h"
 #include "../../src/libcamera/pipeline/simple/stream_preferences.h"
 
 #include "test.h"
@@ -38,6 +39,24 @@ protected:
 		const Size hd{ 1280, 720 };
 		const Size preview43{ 1280, 960 };
 		const Size full{ 4608, 3456 };
+		for (Size mode : { wide, binned, full }) {
+			for (uint64_t interval : { 0, 33320000, 66640000 }) {
+				const auto timing = MtkFlashTiming::forMode(mode, interval);
+				uint64_t start = timing.delay + 7000000;
+				uint64_t end = timing.delay + timing.duration;
+				if (timing.duration >= 64000000 ||
+				    !timing.covers(start, end, timing.period) ||
+				    (timing.delay && !timing.covers(start, end, 66640000)) ||
+				    timing.covers(start, end, 2 * timing.period + 66640000) ||
+				    timing.covers(start, end, 0) ||
+				    timing.covers(0, end, timing.period) ||
+				    timing.covers(start, timing.period, timing.period))
+					return TestFail;
+			}
+		}
+		if (MtkFlashTiming::forMode(front).period)
+			return TestFail;
+
 		if (simpleMtkDefault(StreamRole::Viewfinder, { wide, hd, preview43 }) != preview43 ||
 		    simpleMtkDefault(StreamRole::VideoRecording, { front, preview43 }) != preview43 ||
 		    simpleMtkDefault(StreamRole::StillCapture, { wide, full, binned }) != full ||

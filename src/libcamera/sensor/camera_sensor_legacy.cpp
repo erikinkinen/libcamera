@@ -672,6 +672,9 @@ int CameraSensorLegacy::discoverAncillaryDevices()
 
 	for (MediaEntity *ancillary : entity_->ancillaryEntities()) {
 		switch (ancillary->function()) {
+		case MEDIA_ENT_F_FLASH:
+			/* The pipeline handler synchronizes the flash to frame start. */
+			break;
 		case MEDIA_ENT_F_LENS:
 			focusLens_ = std::make_unique<CameraLens>(ancillary);
 			ret = focusLens_->init();

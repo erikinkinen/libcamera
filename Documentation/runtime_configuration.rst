@@ -207,6 +207,17 @@ pipelines.simple.supported_devices.raw_converter
    restarts using Bayer gradients for the remainder of the stream, so the
    algorithm never compares scores from different sources.
 
+   On the OV16885 with an associated V4L2 flash, a processed stream can
+   request a single pulse by setting ``draft::FlashTrigger`` on one request.
+   Check ``draft::FlashFired`` on the returned request. The pipeline waits
+   for a fresh frame-start event and skips intermediate frames so the
+   requested frame integrates during the pulse. Allow a second between
+   pulses. The light is limited to 50 mA with a 64 ms hardware timeout.
+   At full resolution the pipeline waits for consecutive sensor periods
+   before arming, which may delay the photo. The result confirms that
+   the strobe was on at the frame start. Rolling-shutter exposure can
+   still vary across rows and adjacent frames can also receive light.
+
 software_isp.copy_input_buffer
    Define whether input buffers should be copied into standard (cached)
    memory in software ISP. This is done by default to prevent very slow

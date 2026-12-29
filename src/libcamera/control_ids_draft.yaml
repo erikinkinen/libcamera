@@ -294,4 +294,23 @@ controls:
         Currently identical to ANDROID_STATISTICS_FACE_IDS.
       size: [n]
 
+  - FlashTrigger:
+      type: bool
+      direction: in
+      description: |
+        Request a single synchronized flash for this frame. The default is
+        false. This control is not retained across requests. A busy flash or
+        a missed synchronization deadline may prevent the pulse.
+
+        \sa FlashFired
+
+  - FlashFired:
+      type: bool
+      direction: out
+      description: |
+        True if the requested strobe was confirmed for this frame. This
+        reports the light source state, not the measured scene brightness.
+
+        \sa FlashTrigger
+
 ...

@@ -53,6 +53,7 @@
 
 #include "auto_focus.h"
 #include "mtk_dip.h"
+#include "mtk_flash.h"
 #include "mtk_raw.h"
 #include "mtk_stats.h"
 #include "ov16885.h"
@@ -305,6 +306,7 @@ public:
 			 V4L2Subdevice::Whence whence,
 			 Transform transform = Transform::Identity);
 	void imageBufferReady(FrameBuffer *buffer);
+	void frameStart(uint32_t sequence);
 	void clearIncompleteRequests();
 	void clearRawRequests();
 
@@ -393,6 +395,7 @@ public:
 
 	Rectangle scalerCrop_;
 	SimpleAutoFocus focus_;
+	MtkFlash flash_;
 
 private:
 	void tryPipeline(unsigned int code, const Size &size);
@@ -743,6 +746,9 @@ int SimpleCameraData::init(const SimplePipelineInfo &info)
 		break;
 	}
 
+	if (frameStartEmitter_ && hasRawConverter_ && sensor_->model() == "ov16885")
+		flash_.init(sensor_->entity(), controlInfo_);
+
 	return 0;
 }
 
@@ -974,6 +980,13 @@ int SimpleCameraData::setupFormats(V4L2SubdeviceFormat *format,
 	return 0;
 }
 
+void SimpleCameraData::frameStart(uint32_t sequence)
+{
+	if (!conversionQueue_.empty())
+		flash_.frameStart(conversionQueue_.front().request, sequence,
+				  frameStartEmitter_->frameStartTime());
+}
+
 void SimpleCameraData::imageBufferReady(FrameBuffer *buffer)
 {
 	SimplePipelineHandler *pipe = SimpleCameraData::pipe();
@@ -984,6 +997,7 @@ void SimpleCameraData::imageBufferReady(FrameBuffer *buffer)
 	 * point converting an erroneous buffer.
 	 */
 	if (buffer->metadata().status != FrameMetadata::FrameSuccess) {
+		flash_.stop();
 		if (!useConversion_ || rawStream_) {
 			/* No conversion, just complete the request. */
 			Request *request = buffer->request();
@@ -1049,7 +1063,8 @@ void SimpleCameraData::imageBufferReady(FrameBuffer *buffer)
 	 */
 	if (useConversion_) {
 		auto stats = stats_.read(*buffer);
-		if (conversionQueue_.empty()) {
+		if (conversionQueue_.empty() ||
+		    !flash_.accept(conversionQueue_.front().request, buffer->metadata().sequence)) {
 			if (!rawStream_)
 				video_->queueBuffer(buffer);
 			return;
@@ -1892,6 +1907,7 @@ int SimplePipelineHandler::configure(Camera *camera, CameraConfiguration *c)
 
 	if (outputCfgs.empty()) {
 		data->focus_.configure(nullptr, data->controlInfo_);
+		data->flash_.configure({}, data->controlInfo_);
 		return 0;
 	}
 
@@ -1918,9 +1934,12 @@ int SimplePipelineHandler::configure(Camera *camera, CameraConfiguration *c)
 	configInfo.sensorInfo = sensorInfo;
 	configInfo.sensorControls = data->sensor_->controls();
 	ret = data->swIsp_->configure(inputCfg, outputCfgs, configInfo, &data->controlInfo_);
-	if (!ret)
+	if (!ret) {
 		data->focus_.configure(data->rawStream_ ? nullptr : &inputCfg,
 				       data->controlInfo_);
+		data->flash_.configure(data->rawStream_ ? Size{} : pipeConfig->sensorSize,
+				       data->controlInfo_);
+	}
 	return ret;
 }
 
@@ -1986,6 +2005,7 @@ int SimplePipelineHandler::start(Camera *camera, const ControlList *controls)
 			stop(camera);
 			return ret;
 		}
+		frameStartEmitter->frameStart.connect(data, &SimpleCameraData::frameStart);
 		frameStartEmitter->frameStart.connect(data->delayedCtrls_.get(),
 						      &DelayedControls::applyControls);
 	}
@@ -2043,8 +2063,10 @@ void SimplePipelineHandler::stopDevice(Camera *camera)
 	V4L2VideoDevice *video = data->video_;
 	V4L2Subdevice *frameStartEmitter = data->frameStartEmitter_;
 
+	data->flash_.stop();
 	if (frameStartEmitter) {
 		frameStartEmitter->setFrameStartEnabled(false);
+		frameStartEmitter->frameStart.disconnect(data, &SimpleCameraData::frameStart);
 		frameStartEmitter->frameStart.disconnect(data->delayedCtrls_.get(),
 							 &DelayedControls::applyControls);
 	}
