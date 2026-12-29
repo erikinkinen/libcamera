@@ -1741,12 +1741,20 @@ SimplePipelineHandler::generateConfiguration(Camera *camera, std::span<const Str
 			sizes.erase(++cur, sizes.end());
 		}
 	};
-	/* Preserve the software ISP default even if YUYV sorts first. */
+	/* Only select a size actually enumerated by the RAW converter. */
 	PixelFormat defaultProcessed = processedFormats.empty()
 					      ? PixelFormat{} : processedFormats.begin()->first;
-	if (roles.size() == 1 && processedRequested)
+	Size hardwareDefault;
+	if (roles.size() == 1 && processedRequested && !data->rawConversions_.empty()) {
+		std::vector<SizeRange> modes;
 		for (const auto &cfg : data->rawConversions_)
-			processedFormats[formats::YUYV].push_back(cfg.outputSizes);
+			modes.push_back(cfg.outputSizes);
+		auto &sizes = processedFormats[formats::YUYV];
+		sizes.insert(sizes.end(), modes.begin(), modes.end());
+		hardwareDefault = simpleMtkDefault(roles.front(), modes);
+		if (!hardwareDefault.isNull())
+			defaultProcessed = formats::YUYV;
+	}
 
 	setUpFormatSizes(processedFormats);
 	setUpFormatSizes(rawFormats);
@@ -1767,7 +1775,9 @@ SimplePipelineHandler::generateConfiguration(Camera *camera, std::span<const Str
 		else
 			cfg.pixelFormat = formats.begin()->first;
 		const Size preview = data->swIsp_ ? data->swIsp_->pipelineConfig().previewSize : Size{};
-		cfg.size = simpleDefaultSize(role, formats.at(cfg.pixelFormat).front(), preview);
+		cfg.size = hardwareDefault.isNull()
+				   ? simpleDefaultSize(role, formats.at(cfg.pixelFormat).front(), preview)
+				   : hardwareDefault;
 
 		config->addConfiguration(cfg);
 	}
@@ -1980,8 +1990,24 @@ int SimplePipelineHandler::start(Camera *camera, const ControlList *controls)
 						      &DelayedControls::applyControls);
 	}
 
-	if (data->useConversion_ && data->useConverter_ && data->dip_)
+	bool primeCapture = data->useConversion_ && data->useConverter_ && data->dip_ &&
+			    !data->rawStream_;
+	if (primeCapture) {
 		data->stats_.start(data->entities_.back().entity, kNumInternalBuffers);
+		/*
+		 * CAM_A decides at STREAMON whether it can pipeline two frames.
+		 * Starting with a single QBUF forces a stop and reconfiguration
+		 * after the first frame, missing the following sensor period.
+		 */
+		for (const auto &buffer : data->conversionBuffers_) {
+			ret = video->queueBuffer(buffer.get());
+			if (ret < 0) {
+				stop(camera);
+				return ret;
+			}
+		}
+	}
+
 	ret = video->streamOn();
 	if (ret < 0) {
 		stop(camera);
@@ -2003,7 +2029,7 @@ int SimplePipelineHandler::start(Camera *camera, const ControlList *controls)
 		data->focus_.start(controls);
 
 		/* Queue all internal buffers for capture. */
-		if (!data->rawStream_)
+		if (!data->rawStream_ && !primeCapture)
 			for (std::unique_ptr<FrameBuffer> &buffer : data->conversionBuffers_)
 				video->queueBuffer(buffer.get());
 	}

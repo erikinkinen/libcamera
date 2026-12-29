@@ -52,6 +52,23 @@ inline Size simpleDefaultSize(StreamRole role, const SizeRange &range, const Siz
 	return range.max;
 }
 
+/* Preserve the binned field of view for live streams. Never infer a DIP
+ * mode from a continuous range advertised by the software converter. */
+inline Size simpleMtkDefault(StreamRole role, const std::vector<SizeRange> &modes)
+{
+	Size still;
+	for (const SizeRange &mode : modes) {
+		if (mode.min != mode.max)
+			continue;
+		if (role == StreamRole::StillCapture && still < mode.max)
+			still = mode.max;
+		if ((role == StreamRole::Viewfinder || role == StreamRole::VideoRecording) &&
+		    mode.max == Size(1280, 960))
+			return mode.max;
+	}
+	return still;
+}
+
 /* Compare only candidates already known to accommodate every stream. */
 inline bool simplePreferCapture(const Size &candidate, const Size &current,
 				const Size &output, bool matchAspect, bool preferPacked)

@@ -170,6 +170,12 @@ pipelines.simple.supported_devices.raw_converter
    1280×960 from 2304×1728 or 2328×1752. Other scaled previews and output
    formats retain the software path.
 
+   For a single viewfinder or video stream the default is 1280×960 YUYV
+   when that mode is available. This preserves the binned field of view.
+   The still capture default uses the largest hardware conversion size.
+   Explicit RGB requests and combined RAW and processed streams keep the
+   software ISP defaults.
+
    For OV16885 and S5K3P9, the tuning files include five white-balance
    illuminants, four colour matrices and three 17×17 lens shading grids
    from the stock Android sensor profiles. The IPA interpolates the matrices

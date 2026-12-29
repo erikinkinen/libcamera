@@ -37,6 +37,14 @@ protected:
 		const Size front{ 2328, 1752 };
 		const Size hd{ 1280, 720 };
 		const Size preview43{ 1280, 960 };
+		const Size full{ 4608, 3456 };
+		if (simpleMtkDefault(StreamRole::Viewfinder, { wide, hd, preview43 }) != preview43 ||
+		    simpleMtkDefault(StreamRole::VideoRecording, { front, preview43 }) != preview43 ||
+		    simpleMtkDefault(StreamRole::StillCapture, { wide, full, binned }) != full ||
+		    !simpleMtkDefault(StreamRole::Raw, { binned, preview43 }).isNull() ||
+		    !simpleMtkDefault(StreamRole::Viewfinder, { wide, range }).isNull() ||
+		    !simpleMtkDefault(StreamRole::VideoRecording, {}).isNull())
+			return TestFail;
 		if (!simpleMtkScaledCapture(wide, { wide, binned }).isNull() ||
 		    !simpleMtkScaledCapture(wide, { wide, preview43 }).isNull() ||
 		    !simpleMtkScaledCapture(front, { front, hd }).isNull() ||
